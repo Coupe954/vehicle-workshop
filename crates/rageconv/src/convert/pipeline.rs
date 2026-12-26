@@ -819,13 +819,12 @@ pub fn supports_plate(sources: &[String]) -> Result<bool, String> {
 }
 
 /// The joints of all detail files together. The finest file comes first and decides where they are.
+/// Picked parts have to be on the body here, because they can add joints.
 fn share_rig(sources: &[&str], o: &ConvertOptions, plan: &[LevelSpec]) -> Result<(SharedRig, super::plates::Mounts), String> {
-    let mut rig_opts = o.clone();
-    rig_opts.mods.clear();
     let mut faces = vec![];
     let mut shared: Option<SharedRig> = None;
     for yft in sources {
-        let mut g5 = load_body(yft, &rig_opts, &mut ConversionReport::default())?;
+        let mut g5 = load_body(yft, o, &mut ConversionReport::default())?;
         fit_sockets(&mut g5, yft, o)?;
         let own = crate::gta6::from_v::own_rig(&g5.fragment, &rig_options(yft, o))?;
         if o.plate.is_some() {
