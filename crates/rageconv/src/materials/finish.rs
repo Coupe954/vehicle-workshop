@@ -207,7 +207,7 @@ fn paint_layer_keeps_the_base_under_transparent_pixels() {
     assert_eq!(rgba, [0, 0, 255, 255, 188, 0, 187, 255, 255, 0, 0, 255]);
 }
 
-pub(crate) enum ColourOp { Overlay, Tint }
+pub(crate) enum ColourOp { Overlay, Tint, Panel }
 
 pub(crate) fn bind_colour_texture(
     mat: &mut MaterialInstance,
@@ -221,6 +221,7 @@ pub(crate) fn bind_colour_texture(
     let (name, label) = match op {
         ColourOp::Overlay => (format!("rvc_layer_{:08x}", joaat(source)), "paint with livery"),
         ColourOp::Tint => (format!("rvc_tint_{:08x}", joaat(source)), "secondary trim"),
+        ColourOp::Panel => (format!("rvc_panel_{:08x}", joaat(source)), "picked paint"),
     };
     let hash = joaat(&name) as i64;
     let key = name_hash(&format!("{namespace}/{name}").to_lowercase());
@@ -238,6 +239,10 @@ pub(crate) fn bind_colour_texture(
             match op {
                 ColourOp::Overlay => composite(&mut rgba, paint),
                 ColourOp::Tint => crate::preview_style::tint_secondary(&mut rgba, paint),
+                ColourOp::Panel => {
+                    crate::preview_style::tint_secondary(&mut rgba, paint);
+                    rgba.chunks_exact_mut(4).for_each(|p| p[3] = 255); // Body panels are solid.
+                }
             }
             mips.push(rgba);
             w = (w / 2).max(1);

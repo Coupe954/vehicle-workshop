@@ -1195,6 +1195,7 @@ fn convert_level(
         secondary_color: secondary,
         texture_assets: Some(assets),
         primary_color: primary,
+        picked_paint: picked.is_some(),
         // The factory pearl belongs to the factory colour.
         pearl: crate::preview_style::car_pearl(folder, &model).filter(|_| picked.is_none()),
         secondary_trim: secondary_paint.filter(|_| !aircraft && secondary.is_none()),

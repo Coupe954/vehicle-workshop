@@ -442,6 +442,8 @@ pub struct PrepareOptions {
     pub texture_assets: Option<HashMap<String, Texture>>,
     pub tank: bool,
     pub primary_color: Option<[u8; 3]>,
+    /// The primary colour was picked by the user, so every body panel has to show it.
+    pub picked_paint: bool,
     pub pearl: Option<[u8; 3]>,
     pub secondary_trim: Option<[u8; 3]>,
     pub bike_paint: Option<[u8; 3]>,
@@ -538,6 +540,34 @@ fn fixed_paint_eligible(
         }
         _ => false,
     }
+}
+
+/// The panel texture of the car when it has a pattern. A plain one is replaced by the colour itself.
+fn patterned_base(shader: &Shader, assets: &HashMap<String, Texture>) -> Option<String> {
+    let name = shader.params.iter().find(|p| p.name.as_deref() == Some("DiffuseSampler"))?
+        .value.get("name")?.as_str()?.to_lowercase();
+    let tex = assets.get(&name)?;
+    let rgba = decode_rgba_bytes(tex.mips.first()?, tex.width, tex.height, tex.dxgi_format).ok()?;
+    let first = rgba.get(..3)?;
+    rgba.chunks_exact(4).any(|p| (0..3).any(|i| p[i].abs_diff(first[i]) > 8)).then_some(name)
+}
+
+#[test]
+fn only_a_patterned_panel_texture_is_kept_under_a_picked_colour() {
+    let mut reference = Dict::new();
+    reference.set("name", "Paint");
+    let shader = Shader {
+        params: vec![crate::ir::ShaderParam {
+            name: Some("DiffuseSampler".into()), value: Value::Dict(reference), ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let assets = |pixels: Vec<u8>| HashMap::from([("paint".to_string(), Texture {
+        width: 2, height: 1, dxgi_format: 28, mips: vec![pixels], ..Default::default()
+    })]);
+    assert_eq!(patterned_base(&shader, &assets(vec![218, 218, 218, 255, 218, 218, 218, 255])), None);
+    assert_eq!(patterned_base(&shader, &assets(vec![218, 218, 218, 255, 90, 90, 90, 255])).as_deref(), Some("paint"));
+    assert_eq!(patterned_base(&shader, &HashMap::new()), None);
 }
 
 #[test]
@@ -1670,9 +1700,11 @@ pub fn materials_and_geometry(
             } else {
                 None
             };
+            // The game ignores a tint on its layered paint, so a picked colour is always baked.
+            let picked = o.picked_paint && (primary || o.secondary_swatch == o.paint_swatch);
             let swatch = swatch.filter(|_| {
                 reg.contains("standard_vehicle")
-                    && fixed_paint_eligible(&plan, d5.shaders.get(index), assets)
+                    && (picked || fixed_paint_eligible(&plan, d5.shaders.get(index), assets))
             });
             if let Some((name, key, hash)) = swatch {
                 let mut fixed = reg.instantiate("standard_vehicle", Some(3))?;
@@ -1681,6 +1713,12 @@ pub fn materials_and_geometry(
                 fixed.set_texture("DiffuseTex", Some(&format!("{key:016X}")), "single authored car paint", Some(*hash))?;
                 let slot = fixed.schema.param("DiffuseTex")?.slot.ok_or("Missing diffuse slot")? as usize;
                 fixed.textures[slot].as_mut().ok_or("Missing paint texture")?.set("source_texture", name.as_str());
+                if let (true, Some(colour), Some(namespace), Some(assets)) = (picked, o.primary_color, &o.finish_namespace, assets) {
+                    if let Some(base) = source.and_then(|s| patterned_base(s, assets)) {
+                        crate::materials::finish::bind_colour_texture(&mut fixed, namespace, assets, finishes, &base, colour,
+                            crate::materials::finish::ColourOp::Panel)?;
+                    }
+                }
                 if primary && !o.paint_layers.contains_key(&index) && !o.matte_trim.contains(&index) {
                     if let (Some(base), Some(pearl), Some(namespace), Some(assets)) = (
                         o.primary_color, source.and_then(|s| crate::preview_style::pearl_finish(s, o.pearl)),
