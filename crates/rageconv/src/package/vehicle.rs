@@ -183,6 +183,7 @@ pub(super) const PLANE: u32 = 1;
 
 #[derive(Default)]
 pub(super) struct Fit {
+    steering: Option<rageconv::convert::driver::Steering>,
     plane: bool,
     source_layout: String,
     enclosed: bool,
@@ -428,7 +429,12 @@ pub(super) fn select(
         None
     };
     let front = if layouts[&template].group.starts_with("cars_") { front()? } else { Default::default() };
-    Ok((template, id, Fit { plane: kind == PLANE, source_layout, enclosed, cabin, front }))
+    let steering = if kind == 0 && !tank {
+        rageconv::convert::driver::Steering::measure(&input.fragment.drawable)
+    } else {
+        None
+    };
+    Ok((template, id, Fit { plane: kind == PLANE, source_layout, enclosed, cabin, front, steering }))
 }
 /// The file with the car's own identity.
 ///
@@ -481,7 +487,7 @@ pub fn build(
     }
     args.extend(["--name", name, "--levels", "--textures", "embedded", "-o"].map(String::from));
     args.push(tmp.display().to_string());
-    let (t, id, Fit { plane, source_layout, enclosed, cabin, front }) = select(vi, source, base, layouts)?;
+    let (t, id, Fit { plane, source_layout, enclosed, cabin, front, steering }) = select(vi, source, base, layouts)?;
     let t = resolve_donor(vi, layouts, t, settings.donor.as_deref())?;
     let tune = &settings.values;
     let d = &layouts[&t];
@@ -508,6 +514,7 @@ pub fn build(
     // The separate hinge experiment stays opt-in.
     options.plate = plate.map(|p| p.texture(name)).transpose()?;
     options.recover_physics = car;
+    options.driver_seat = steering.and_then(|s| s.fit(&t));
     if transport::supported(&t) {
         options.aircraft_entries = rageconv::convert::entry::aircraft_entries(source,base)
             .filter(|p| p.pilot_right || p.swap_panels);

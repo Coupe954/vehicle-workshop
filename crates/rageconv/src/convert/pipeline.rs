@@ -393,6 +393,7 @@ pub fn py_str(v: &Value) -> String {
 /// Parsed `convert` arguments (rageconv/cli.py `convert` subcommand).
 #[derive(Clone, Debug, Default)]
 pub struct ConvertArgs {
+    pub driver_seat: Option<super::driver::Seat>,
     pub aircraft_entries: Option<crate::convert::entry::AircraftEntries>,
     pub plate: Option<crate::ir::Texture>,
     pub high_beams: Option<crate::skeleton::derive::HighBeams>,
@@ -591,6 +592,7 @@ pub struct ConversionResult {
 /// Options of `convert` (Python keyword arguments).
 #[derive(Clone, Debug)]
 pub struct ConvertOptions {
+    pub driver_seat: Option<super::driver::Seat>,
     pub plate_mounts: super::plates::Mounts,
     pub aircraft_entries: Option<crate::convert::entry::AircraftEntries>,
     pub plate: Option<crate::ir::Texture>,
@@ -624,6 +626,7 @@ pub struct ConvertOptions {
 impl Default for ConvertOptions {
     fn default() -> Self {
         ConvertOptions {
+            driver_seat: None,
             group_draw_buckets: false,
             recover_physics: false,
             door_hinges: false,
@@ -698,6 +701,9 @@ fn prepare_body(mut g5: crate::gta5::Gta5Fragment, yft: &str, o: &ConvertOptions
             "LOD {} model {}: joined exporter-split body geometries ({} -> {})", j.lod, j.model, j.before, j.after));
     }
     if o.derived_bones == "native" {
+        if let Some(seat) = o.driver_seat {
+            seat.apply(&mut g5.fragment.drawable, report);
+        }
         for (joint, n) in crate::convert::signals::place_signals(&mut g5.fragment)? {
             report.add("info", "lights", format!("{n} signal or daytime lamp triangles moved to {joint}"));
         }
@@ -1609,6 +1615,7 @@ pub fn convert_command(a: &ConvertArgs) -> Result<i32, String> {
 
 pub fn convert_with_movers(a: &ConvertArgs, window_movers: Vec<crate::gta6::window_collision::WindowMover>) -> Result<i32, String> {
     let base = ConvertOptions {
+        driver_seat: a.driver_seat,
         group_draw_buckets: a.group_draw_buckets,
         recover_physics: a.recover_physics,
         door_hinges: a.door_hinges,
