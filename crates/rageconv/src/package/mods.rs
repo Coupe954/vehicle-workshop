@@ -114,6 +114,37 @@ struct Kit {
     links: HashMap<String, LinkMod>,
 }
 
+/// Close tags that a hand-edited file left open. The game reads such files too.
+fn close_tags(xml: &str) -> String {
+    let mut out = String::with_capacity(xml.len() + 64);
+    let mut open: Vec<&str> = vec![];
+    let mut rest = xml;
+    while let Some(at) = rest.find('<') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let end = if rest.starts_with("<!--") { rest.find("-->").map(|n| n + 3) } else { rest.find('>').map(|n| n + 1) };
+        let Some(end) = end else { break };
+        let tag = &rest[..end];
+        rest = &rest[end..];
+        if let Some(name) = tag.strip_prefix("</") {
+            let name = name.trim_end_matches('>').trim();
+            let Some(depth) = open.iter().rposition(|n| *n == name) else { continue };
+            for left in open.drain(depth..).rev() {
+                out.push_str(&format!("</{left}>"));
+            }
+            continue;
+        }
+        if !tag.starts_with("<!") && !tag.starts_with("<?") && !tag.ends_with("/>") {
+            open.push(tag[1..tag.len() - 1].split_whitespace().next().unwrap_or(""));
+        }
+        out.push_str(tag);
+    }
+    for left in open.into_iter().rev() {
+        out.push_str(&format!("</{left}>"));
+    }
+    out
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct OptionSummary {
@@ -169,7 +200,7 @@ fn parse_kit(kit_node: roxmltree::Node<'_, '_>, source: &Path) -> Kit {
     let mut kit = Kit::default();
     let mut seen_keys: HashMap<(String, String), usize> = HashMap::new();
 
-    if let Some(vis) = kit_node.children().find(|c| c.has_tag_name("visibleMods")) {
+    if let Some(vis) = kit_node.descendants().find(|c| c.has_tag_name("visibleMods")) {
         for item in vis.children().filter(|c| c.has_tag_name("Item")) {
             let model_name = text(item, "modelName").to_ascii_lowercase();
             let mod_type = text(item, "type").to_ascii_uppercase();
@@ -223,7 +254,7 @@ fn parse_kit(kit_node: roxmltree::Node<'_, '_>, source: &Path) -> Kit {
         }
     }
 
-    if let Some(links) = kit_node.children().find(|c| c.has_tag_name("linkMods")) {
+    if let Some(links) = kit_node.descendants().find(|c| c.has_tag_name("linkMods")) {
         for item in links.children().filter(|c| c.has_tag_name("Item")) {
             let model_name = text(item, "modelName").to_ascii_lowercase();
             if model_name.is_empty() {
@@ -249,8 +280,12 @@ fn load_kit(source: &Path, base: &str) -> Result<Option<Kit>> {
     if !path.is_file() {
         return Ok(None);
     }
-    let xml = fs::read_to_string(&path)?;
-    let doc = roxmltree::Document::parse(xml.trim_start_matches('\u{feff}'))?;
+    let bytes = fs::read(&path)?;
+    let mut xml = String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}').to_owned();
+    if roxmltree::Document::parse(&xml).is_err() {
+        xml = close_tags(&xml);
+    }
+    let doc = roxmltree::Document::parse(&xml)?;
     let Some(kits_node) = doc.descendants().find(|n| n.has_tag_name("Kits")) else {
         return Ok(None);
     };
@@ -475,6 +510,34 @@ fn livery_alpha_map(source: &Path) -> HashMap<String, bool> {
     map
 }
 
+/// Body parts that conversion adds on its own, without those that the selected mods add or replace.
+pub(crate) fn remaining_shells(
+    source: &Path,
+    base: &str,
+    selection: &Selection,
+    shells: Vec<std::path::PathBuf>,
+) -> Result<Vec<std::path::PathBuf>> {
+    if selection.is_empty() || shells.is_empty() {
+        return Ok(shells);
+    }
+    let Some(kit) = load_kit(source, base)? else {
+        return Ok(shells);
+    };
+    let mut taken = std::collections::HashSet::new();
+    for (mod_type, key) in selection {
+        if !kit.visible.iter().any(|v| v.mod_type == *mod_type && v.key == *key) {
+            continue;
+        }
+        for item in kit.visible.iter().filter(|v| v.mod_type == *mod_type) {
+            taken.insert(item.model_name.clone());
+            taken.extend(item.linked_models.iter().cloned());
+        }
+    }
+    Ok(shells.into_iter()
+        .filter(|p| p.file_stem().and_then(|s| s.to_str()).is_none_or(|s| !taken.contains(&s.to_ascii_lowercase())))
+        .collect())
+}
+
 pub(super) fn catalog_json(source: &Path) -> Result<serde_json::Value> {
     let base = source
         .file_name()
@@ -679,6 +742,32 @@ mod tests {
         assert_eq!(atts[0].turn_off_bones, vec!["spoiler"]);
         assert_eq!(atts[1].bone, "chassis");
         assert!(atts[1].yft_path.ends_with("nisa31_spoiler_10_part.yft"));
+
+        // A part that the user picked is not added a second time.
+        let own = src.join("nisa31_spoiler_10.yft");
+        let other = src.join("nisa31_roof.yft");
+        let shells = vec![own.clone(), other.clone()];
+        assert_eq!(remaining_shells(&src, "nisa31", &sel, shells.clone())?, [other]);
+        assert_eq!(remaining_shells(&src, "nisa31", &Selection::new(), shells.clone())?, shells);
+        Ok(())
+    }
+
+    #[test]
+    fn reads_kits_with_unclosed_tags() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join("car");
+        fs::create_dir(&src)?;
+        fs::write(src.join("car_hood.yft"), b"part")?;
+        for xml in [
+            "<R><Kits><Item><kitName>k</kitName><visibleMods><Item><modelName>car_hood</modelName><type>VMT_BONNET</type></Item><linkMods/><statMods><Item/></statMods></Item></Kits><Lights/></R>",
+            "<R><Kits><Item><kitName>k</kitName><visibleMods><Item><modelName>car_hood</modelName><type>VMT_BONNET</type></Item></visibleMods></Item></R>",
+        ] {
+            assert!(roxmltree::Document::parse(xml).is_err());
+            fs::write(src.join("carcols.meta"), xml)?;
+            let kit = load_kit(&src, "car")?.unwrap();
+            assert_eq!(kit.visible.len(), 1);
+            assert_eq!(kit.visible[0].mod_type, "VMT_BONNET");
+        }
         Ok(())
     }
 }

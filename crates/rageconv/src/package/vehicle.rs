@@ -510,7 +510,7 @@ pub fn build(
     options.livery_paintable = mods::resolve_livery_paintable(selected_mods);
     options.livery_bg = mods::resolve_livery_bg(selected_mods);
     options.hidden_extras = mods::resolve_hidden_extras(selected_mods);
-    options.shells = rageconv::convert::shell::find_shells(source, base)
+    options.shells = mods::remaining_shells(source, base, selected_mods, rageconv::convert::shell::find_shells(source, base))?
         .into_iter().map(|p| p.display().to_string()).collect();
     // The repair pass checks the source rig and preserves authored shapes.
     // The separate hinge experiment stays opt-in.
