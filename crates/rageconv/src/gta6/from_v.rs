@@ -1457,6 +1457,61 @@ fn body_atlas_seams_keep_moving_parts_and_true_blends() {
         [0,0,255,0, 0,127,128,0, 0,100,155,0, 0,0,255,0]);
 }
 
+/// Binds every vertex of a draw with a folding roof to its strongest joint.
+///
+/// Soft tops share vertices between their joints. The game does not show such a draw, and none of the native files behind
+/// `vertex_requirements.json` has one. Converted roofs do not fold, so the shape stays the same.
+fn rigid_soft_top(g: &mut Geometry, bones: &[crate::ir::Bone]) -> usize {
+    let (Some(palette), Some(ids), Some(weights)) = (
+        &g.bone_palette, &g.vertices.blend_indices, &g.vertices.blend_weights,
+    ) else { return 0 };
+    if weights.shape != ids.shape || weights.shape.len() != 2 || weights.shape[1] == 0 {
+        return 0;
+    }
+    let (n, columns) = (weights.shape[0], weights.shape[1]);
+    let weight = |v: usize, c: usize| weights.get_int(v * columns + c);
+    let shared = |v: usize| (0..columns).filter(|&c| weight(v, c) != 0).count() > 1;
+    let joints: Vec<u16> = (0..n).map(|v| {
+        let strongest = (0..columns).rev().max_by_key(|&c| weight(v, c)).unwrap_or(0);
+        ids.get_int(v * columns + strongest) as u16
+    }).collect();
+    let on_roof = |v: usize| palette.get(joints[v] as usize).and_then(|&b| bones.get(b as usize)).is_some_and(|b| {
+        let name = b.name.to_ascii_lowercase();
+        name.starts_with("soft") || name.starts_with("roof")
+    });
+    if !(0..n).any(|v| shared(v) && on_roof(v)) {
+        return 0;
+    }
+    let count = (0..n).filter(|&v| shared(v)).count();
+    g.vertices.blend_indices = Some(NdArray::from_u16(vec![n, 1], &joints));
+    g.vertices.blend_weights = Some(NdArray::from_u8(vec![n, 1], &vec![255; n]));
+    count
+}
+
+#[test]
+fn a_soft_top_follows_its_strongest_joints_and_other_blends_stay() {
+    let bones = ["soft_2", "chassis", "forks_u"].map(|name| crate::ir::Bone { name: name.into(), ..Default::default() });
+    let weights = [100, 155, 0, 0, 255, 0, 0, 0, 128, 127, 0, 0];
+    // Source files keep the joints in 16 bits.
+    let draw = |ids: &[u16]| Geometry {
+        bone_palette: Some(vec![2, 1, 0]),
+        vertices: VertexData {
+            blend_indices: Some(NdArray::from_u16(vec![3, 4], ids)),
+            blend_weights: Some(NdArray::from_u8(vec![3, 4], &weights)),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut roof = draw(&[1, 2, 0, 0, 1, 0, 0, 0, 2, 1, 0, 0]);
+    assert_eq!(rigid_soft_top(&mut roof, &bones), 2);
+    assert_eq!(roof.vertices.blend_indices.unwrap().as_f64_vec(), [2., 1., 2.]);
+    assert_eq!(roof.vertices.blend_weights.unwrap().data, [255; 3]);
+
+    let mut forks = draw(&[1, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0]);
+    assert_eq!(rigid_soft_top(&mut forks, &bones), 0);
+    assert_eq!(forks.vertices.blend_weights.unwrap().data, weights);
+}
+
 /// Shader extra of glass with a picture that is not see-through.
 const SOLID_PICTURE: &str = "solid_picture";
 
@@ -2184,6 +2239,10 @@ pub fn materials_and_geometry(
                             "Bound {count} half-weight body seams to their dominant body joint"
                         ));
                     }
+                }
+                let count = rigid_soft_top(&mut g0, v5_bones);
+                if count > 0 {
+                    report.add("approximation", SUB, format!("Bound {count} soft top vertices to their strongest joint"));
                 }
                 for (pre1, g1) in staged(report, |r| {
                     lenses.apply(g0, v5_bones, &mut shaders, reg, &mut lens_variants, r)
