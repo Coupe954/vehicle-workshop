@@ -696,7 +696,7 @@ fn prepare_body(mut g5: crate::gta5::Gta5Fragment, yft: &str, o: &ConvertOptions
             let skipped = omit_empty_batches(&mut model.geometries);
             if skipped > 0 {
                 report.add("approximation", "geometry",
-                    format!("LOD {li} model {mi}: skipped {skipped} empty geometry batches (zero vertices and indices)"));
+                    format!("LOD {li} model {mi}: skipped {skipped} empty or point-collapsed geometry batches"));
             }
         }
     }
@@ -1676,7 +1676,35 @@ pub fn write_result(out_dir: &str, base: &str, res: &ConversionResult) -> Result
 // Some exporters leave unused material slots as empty batches. Keep malformed
 // meshes and wholly empty models visible to the encoder's normal error checks.
 fn empty_batch(g: &crate::ir::Geometry) -> bool {
-    g.vertices.positions.shape.first() == Some(&0) && g.indices.shape == [0, 3]
+    use crate::value::DType;
+    let v = &g.vertices;
+    let p = &v.positions;
+    if p.shape.first() == Some(&0) && g.indices.shape == [0, 3] {
+        return true;
+    }
+    // Some exporters write placeholder faces at a single point. They cannot
+    // acquire area even in motion if all vertices have identical skinning.
+    // Compare exact rows so a tiny real surface is never mistaken for one.
+    let count = p.len();
+    let identical_rows = |a: &crate::value::NdArray| {
+        let [rows, cols] = a.shape.as_slice() else { return false };
+        let width = cols * a.dtype.size();
+        *rows == count && width != 0 && a.data.len() == count * width
+            && a.data.chunks_exact(width).all(|row| row == &a.data[..width])
+    };
+    count >= 3 && p.shape == [count, 3] && identical_rows(p)
+        && (0..3).all(|k| p.get_f64(k).is_finite())
+        && matches!(g.indices.shape.as_slice(), [n, 3] if *n > 0)
+        && matches!(g.indices.dtype, DType::U16 | DType::U32)
+        && g.indices.data.len() == g.indices.size() * g.indices.dtype.size()
+        && (0..g.indices.size()).all(|i| g.indices.get_int(i) < count as i128)
+        && match (&v.blend_indices, &v.blend_weights) {
+            (None, None) => true,
+            (Some(bones), Some(weights)) => {
+                bones.shape == weights.shape && identical_rows(bones) && identical_rows(weights)
+            }
+            _ => false,
+        }
 }
 
 fn omit_empty_batches(geos: &mut Vec<crate::ir::Geometry>) -> usize {
@@ -1685,6 +1713,33 @@ fn omit_empty_batches(geos: &mut Vec<crate::ir::Geometry>) -> usize {
         geos.retain(|g| !empty_batch(g));
     }
     before - geos.len()
+}
+
+#[test]
+fn skip_only_point_batches_that_cannot_open_under_skinning() {
+    use crate::value::NdArray;
+    let mut point = crate::ir::Geometry::default();
+    point.vertices.positions = NdArray::from_f32(vec![4, 3], &[0.4, 0.2, -0.1].repeat(4));
+    point.vertices.blend_indices = Some(NdArray::from_u8(vec![4, 4], &[0, 0, 48, 0].repeat(4)));
+    point.vertices.blend_weights = Some(NdArray::from_u8(vec![4, 4], &[0, 0, 255, 0].repeat(4)));
+    point.indices = NdArray::from_u32(vec![8, 3], &[2, 1, 0, 3, 1, 2].repeat(4));
+    assert!(empty_batch(&point));
+    assert_eq!(omit_empty_batches(&mut vec![point.clone()]), 0);
+
+    let mut tiny = point.clone();
+    let mut positions = tiny.vertices.positions.to_f32();
+    positions[0] += f32::EPSILON;
+    positions[4] += f32::EPSILON;
+    tiny.vertices.positions = NdArray::from_f32(vec![4, 3], &positions);
+    let mut moving = point.clone();
+    moving.vertices.blend_indices.as_mut().unwrap().data[2] = 49;
+    let mut malformed = point.clone();
+    malformed.indices.data[0] = 4;
+    let mut batch = vec![tiny.clone(), point, moving, malformed];
+    assert_eq!(omit_empty_batches(&mut batch), 1);
+    assert_eq!(batch[0].vertices.positions, tiny.vertices.positions);
+    assert_eq!(batch[1].vertices.blend_indices.as_ref().unwrap().data[2], 49);
+    assert_eq!(batch[2].indices.get_int(0), 4);
 }
 
 #[test]
