@@ -631,6 +631,7 @@ fn preview_fragment(source: &Path, folder: &Path, model: &str) -> Result<Fragmen
     }
     rageconv::convert::mods::hide_bones(&mut fragment, &crate::package::mods::resolve_hidden_extras(&saved_mods));
     let shells = rageconv::convert::shell::find_shells(folder, model);
+    let shells = crate::package::mods::remaining_shells(folder, model, &saved_mods, shells)?;
     rageconv::convert::shell::attach_shells(&mut fragment, &shells, source, &mut report);
     let drawable = &mut fragment.drawable;
     for g in drawable.lods.iter_mut().flatten().flat_map(|l| &mut l.models)
