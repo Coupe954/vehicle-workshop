@@ -7,7 +7,7 @@ use sevenz_rust2::{ArchiveReader, Password};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::{Read, Write},
+    io::{Cursor, Read, Seek, Write},
     path::{Path, PathBuf},
 };
 
@@ -280,13 +280,13 @@ fn carcols_kit_parts(model: &str, variations: &[u8], carcols: &[u8]) -> BTreeSet
 // Scope identical metadata names to their source folder or top-level DLC.
 // Archive paths are only keys here, never filesystem destinations.
 #[derive(Default)]
-pub(super) struct Catalog {
+struct Package {
     groups: BTreeMap<String, Assets>,
     models: BTreeMap<String, String>,
     mod_parts: BTreeSet<String>,
 }
 
-impl Catalog {
+impl Package {
     fn index(&mut self) -> Result<()> {
         for (scope, assets) in &self.groups {
             for name in assets.files.keys().filter_map(|f| model(f)) {
@@ -371,10 +371,6 @@ impl Catalog {
         }
     }
 
-    pub(super) fn names(&self) -> Vec<String> {
-        self.models.keys().cloned().collect()
-    }
-
     fn files(&self, name: &str) -> Result<BTreeMap<&str, &[u8]>> {
         let scope = self.models.get(name).ok_or("Unknown vehicle selection.")?;
         let mut files = BTreeMap::new();
@@ -434,7 +430,7 @@ impl Catalog {
             for (owner, parts) in attachments {
                 for (file, bytes) in parts {
                     let stem = file.strip_suffix(".yft").unwrap_or(file);
-                    if owner != name && !declared.contains(file) && !kit_parts.contains(stem) {
+                    if owner != name && !declared.values().any(|part| part == file) && !kit_parts.contains(stem) {
                         continue;
                     }
                     if files.insert(file.as_str(), bytes.as_slice()).is_some() {
@@ -444,6 +440,38 @@ impl Catalog {
             }
         }
         Ok(files)
+    }
+}
+
+// Each ZIP has its own DLC precedence, tuning parts and shared metadata.
+// Selection and publication limits still apply to the entire drop.
+#[derive(Default)]
+pub(super) struct Catalog {
+    packages: Vec<Package>,
+    models: BTreeMap<String, usize>,
+}
+
+impl Catalog {
+    fn add(&mut self, package: Package) -> Result<()> {
+        if package.models.is_empty() {
+            return Ok(());
+        }
+        for name in package.models.keys() {
+            if self.models.insert(name.clone(), self.packages.len()).is_some() {
+                return Err(format!("Multiple versions of {name} found in different archives."));
+            }
+        }
+        self.packages.push(package);
+        Ok(())
+    }
+
+    pub(super) fn names(&self) -> Vec<String> {
+        self.models.keys().cloned().collect()
+    }
+
+    fn files(&self, name: &str) -> Result<BTreeMap<&str, &[u8]>> {
+        let index = self.models.get(name).ok_or("Unknown vehicle selection.")?;
+        self.packages[*index].files(name)
     }
 
     pub(super) fn publish(self, library: &Path, selected: Vec<String>) -> Result<Vec<String>> {
@@ -511,9 +539,16 @@ impl From<&str> for RpfError {
 }
 
 #[derive(Default)]
+struct Sources {
+    loose: Package,
+    addons: Package,
+}
+
+#[derive(Default)]
 struct Import {
-    loose: Catalog,
-    addons: Catalog,
+    sources: Sources,
+    catalog: Catalog,
+    entries: usize,
     packed: Assets,
     packed_bytes: u64,
     outer_bytes: u64,
@@ -531,7 +566,8 @@ impl Import {
     fn select(&mut self, raw: &str, size: u64) -> Result<Option<String>> {
         let name = base(raw)?;
         self.has_map |= name.ends_with(".ymap");
-        if !wanted(&name) || (audio_source(&name) && (size == 0 || size > MAX_ENGINE_BYTES as u64)) {
+        if (!wanted(&name) && !name.ends_with(".zip"))
+            || (audio_source(&name) && (size == 0 || size > MAX_ENGINE_BYTES as u64)) {
             return Ok(None);
         }
         if size > LIMIT - self.outer_bytes {
@@ -550,6 +586,20 @@ impl Import {
     }
 
     fn ingest(&mut self, raw: &str, name: String, data: Vec<u8>) -> Result<()> {
+        if name.ends_with(".zip") {
+            let zip = match zip::ZipArchive::new(Cursor::new(data)) {
+                Ok(zip) => zip,
+                Err(e) => {
+                    self.skip(raw, e);
+                    return Ok(());
+                }
+            };
+            // Only isolate the files. Never reset expansion or entry counters.
+            let outer = std::mem::take(&mut self.sources);
+            read_zip(zip, self, true).map_err(|e| format!("{raw} — {e}"))?;
+            let inner = std::mem::replace(&mut self.sources, outer);
+            return self.catalog.add(inner.index()?);
+        }
         if name.ends_with(".rpf") {
             // Discard partial results from a failed DLC without refunding its
             // entries or expanded bytes against the archive-wide limits.
@@ -564,6 +614,7 @@ impl Import {
                 Err(RpfError::Fatal(reason)) => return Err(format!("{raw} — {reason}")),
             }
             if self
+                .sources
                 .addons
                 .groups
                 .insert(raw.replace('\\', "/").to_ascii_lowercase(), packed)
@@ -574,7 +625,8 @@ impl Import {
             Ok(())
         } else {
             let folder = raw.rsplit_once(['/', '\\']).map_or("", |(dir, _)| dir);
-            self.loose
+            self.sources
+                .loose
                 .groups
                 .entry(folder.replace('\\', "/").to_ascii_lowercase())
                 .or_default()
@@ -745,6 +797,22 @@ impl Import {
     }
 
     fn finish(mut self) -> Result<Catalog> {
+        self.catalog.add(self.sources.index()?)?;
+        if self.catalog.models.is_empty() {
+            if let Some(reason) = self.first_unreadable {
+                return Err(reason);
+            }
+            if self.has_map {
+                return Err("This archive contains map placements (.ymap) but no vehicle model (.yft). Workshop can only import drivable vehicles.".into());
+            }
+            return Err("No GTA V vehicle YFT was found in this archive.".into());
+        }
+        Ok(self.catalog)
+    }
+}
+
+impl Sources {
+    fn index(mut self) -> Result<Package> {
         self.addons.index()?;
         if !self.addons.models.is_empty() {
             return Ok(self.addons);
@@ -759,21 +827,62 @@ impl Import {
             }
         }
         self.loose.index()?;
-        if self.loose.models.is_empty() {
-            if let Some(reason) = self.first_unreadable {
-                return Err(reason);
-            }
-            if self.has_map {
-                return Err("This archive contains map placements (.ymap) but no vehicle model (.yft). Workshop can only import drivable vehicles.".into());
-            }
-            return Err("No GTA V vehicle YFT was found in this archive.".into());
-        }
         Ok(self.loose)
     }
 }
 
 fn word(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+}
+
+fn read_zip<R: Read + Seek>(
+    mut zip: zip::ZipArchive<R>,
+    job: &mut Import,
+    nested: bool,
+) -> Result<()> {
+    if zip.len() > MAX_FILES - job.entries {
+        return Err("Too many ZIP entries.".into());
+    }
+    job.entries += zip.len();
+    for i in 0..zip.len() {
+        // Check paths, link types and sizes before opening a decoder.
+        let raw = zip
+            .name_for_index(i)
+            .ok_or("Missing ZIP entry name.")?
+            .to_owned();
+        let entry = match zip.by_index_raw(i) {
+            Ok(entry) => entry,
+            Err(e) => {
+                base(&raw)?;
+                job.skip(&raw, e);
+                continue;
+            }
+        };
+        if entry.is_symlink() {
+            return Err("Archive links are unsupported.".into());
+        }
+        if entry.is_dir() {
+            continue;
+        }
+        let size = entry.size();
+        drop(entry);
+        if nested && base(&raw)?.ends_with(".zip") {
+            job.skip(&raw, "Only one level of nested ZIP files is supported.");
+            continue;
+        }
+        let Some(name) = job.select(&raw, size)? else {
+            continue;
+        };
+        let data = zip
+            .by_index(i)
+            .map_err(err)
+            .and_then(|mut entry| read_exact_size(&mut entry, size));
+        match data {
+            Ok(data) => job.ingest(&raw, name, data)?,
+            Err(reason) => job.skip(&raw, reason),
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn inspect(path: &Path) -> Result<Catalog> {
@@ -789,46 +898,7 @@ pub(super) fn inspect(path: &Path) -> Result<Catalog> {
         .to_ascii_lowercase()
         .as_str()
     {
-        "zip" => {
-            let mut zip = zip::ZipArchive::new(file).map_err(err)?;
-            if zip.len() > MAX_FILES {
-                return Err("Too many ZIP entries.".into());
-            }
-            for i in 0..zip.len() {
-                // Check paths, link types and sizes before opening a decoder.
-                let raw = zip
-                    .name_for_index(i)
-                    .ok_or("Missing ZIP entry name.")?
-                    .to_owned();
-                let entry = match zip.by_index_raw(i) {
-                    Ok(entry) => entry,
-                    Err(e) => {
-                        base(&raw)?;
-                        job.skip(&raw, e);
-                        continue;
-                    }
-                };
-                if entry.is_symlink() {
-                    return Err("Archive links are unsupported.".into());
-                }
-                if entry.is_dir() {
-                    continue;
-                }
-                let size = entry.size();
-                drop(entry);
-                let Some(name) = job.select(&raw, size)? else {
-                    continue;
-                };
-                let data = zip
-                    .by_index(i)
-                    .map_err(err)
-                    .and_then(|mut entry| read_exact_size(&mut entry, size));
-                match data {
-                    Ok(data) => job.ingest(&raw, name, data)?,
-                    Err(reason) => job.skip(&raw, reason),
-                }
-            }
-        }
+        "zip" => read_zip(zip::ZipArchive::new(file).map_err(err)?, &mut job, false)?,
         "7z" => {
             let mut reader =
                 ArchiveReader::new_with_memory_limit(file, Password::empty(), 256 * 1024)
@@ -842,6 +912,7 @@ pub(super) fn inspect(path: &Path) -> Result<Catalog> {
             {
                 return Err("7z exceeds 4096 entries or 1 GiB unpacked.".into());
             }
+            job.entries = entries.len();
             reader
                 .for_each_entries(|e, input| {
                     if !e.is_directory() {
@@ -863,13 +934,12 @@ pub(super) fn inspect(path: &Path) -> Result<Catalog> {
             if reader.has_encrypted_headers() {
                 return Err("Password-protected RAR archives are unsupported.".into());
             }
-            let mut count = 0;
             let mut total = 0;
             while let Some(file) = reader.read_header().map_err(err)? {
                 let header = file.entry();
-                count += 1;
+                job.entries += 1;
                 let size = header.unpacked_size;
-                if count > MAX_FILES || size > LIMIT - total {
+                if job.entries > MAX_FILES || size > LIMIT - total {
                     return Err("RAR exceeds 4096 entries or 1 GiB unpacked.".into());
                 }
                 total += size;
@@ -877,12 +947,15 @@ pub(super) fn inspect(path: &Path) -> Result<Catalog> {
                     return Err("Password-protected or split RAR entries are unsupported.".into());
                 }
                 let raw = header.filename.to_string_lossy().into_owned();
-                let name = base(&raw)?;
-                job.has_map |= !header.is_directory() && name.ends_with(".ymap");
-                if header.is_directory() || !wanted(&name) {
+                if header.is_directory() {
+                    base(&raw)?;
                     reader = file.skip().map_err(err)?;
                     continue;
                 }
+                let Some(name) = job.select(&raw, size)? else {
+                    reader = file.skip().map_err(err)?;
+                    continue;
+                };
                 let (data, next) = file.read().map_err(err)?;
                 if data.is_empty() || data.len() as u64 != size {
                     return Err(format!("Empty or truncated RAR entry — {name}"));
@@ -996,6 +1069,55 @@ mod tests {
         }
         zip.finish().unwrap();
         dir
+    }
+
+    #[test]
+    fn nested_zips_keep_dlc_and_loose_vehicles_separate() {
+        let dlc = nested(&[("coupe.yft", b"coupe"), ("vehicles.meta", b"coupe data")]);
+        let a = pack(&[("dlc.rpf", &dlc)]);
+        let b = pack(&[("stream/van.yft", b"van"), ("data/vehicles.meta", b"van data")]);
+        let bundle = pack(&[
+            ("truck.yft", b"truck"),
+            ("cars/a.ZIP", &fs::read(a.path().join("vehicles.zip")).unwrap()),
+            ("cars/b.zip", &fs::read(b.path().join("vehicles.zip")).unwrap()),
+            ("vehicles.meta", b"truck data"),
+            ("bad.zip", b"broken"),
+        ]);
+        let catalog = inspect(&bundle.path().join("vehicles.zip")).unwrap();
+        assert_eq!(catalog.names(), ["coupe", "truck", "van"]);
+        for name in ["coupe", "truck", "van"] {
+            let files = catalog.files(name).unwrap();
+            assert_eq!(files["vehicles.meta"], format!("{name} data").as_bytes());
+        }
+        catalog.publish(bundle.path(), vec!["van".into()]).unwrap();
+        assert_eq!(fs::read(bundle.path().join("van/van.yft")).unwrap(), b"van");
+        assert!(!bundle.path().join("coupe").exists());
+    }
+
+    #[test]
+    fn nested_zip_rejects_duplicate_models_and_unsafe_paths() {
+        let dir = pack(&[("car.yft", b"body")]);
+        let inner = fs::read(dir.path().join("vehicles.zip")).unwrap();
+        let duplicate = pack(&[("a.zip", &inner), ("b.zip", &inner)]);
+        let path = duplicate.path().join("vehicles.zip");
+        assert!(inspect(&path).err().unwrap().contains("Multiple versions of car"));
+        let unsafe_zip = pack(&[("../car.yft", b"body")]);
+        let bad = fs::read(unsafe_zip.path().join("vehicles.zip")).unwrap();
+        let bundle = pack(&[("ok.zip", &inner), ("bad.zip", &bad)]);
+        assert!(inspect(&bundle.path().join("vehicles.zip")).err().unwrap().contains("Unsafe"));
+    }
+
+    #[test]
+    fn nested_zips_share_limits_and_stop_at_one_level() {
+        let dir = pack(&[("car.yft", b"body")]);
+        let inner = fs::read(dir.path().join("vehicles.zip")).unwrap();
+        let mut job = Import { entries: MAX_FILES, ..Import::default() };
+        assert!(job.ingest("a.zip", "a.zip".into(), inner.clone()).unwrap_err().contains("entries"));
+        let mut job = Import { outer_bytes: LIMIT - 3, ..Import::default() };
+        assert!(job.ingest("b.zip", "b.zip".into(), inner.clone()).unwrap_err().contains("1 GiB"));
+        let middle = pack(&[("inner.zip", &inner)]);
+        let outer = pack(&[("middle.zip", &fs::read(middle.path().join("vehicles.zip")).unwrap())]);
+        assert!(inspect(&outer.path().join("vehicles.zip")).err().unwrap().contains("one level"));
     }
 
     #[test]

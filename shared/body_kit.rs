@@ -10,12 +10,12 @@ fn field<'a>(row: roxmltree::Node<'a, '_>, tag: &str) -> &'a str {
         .trim()
 }
 
-pub fn body_parts(model: &str, variations: &[u8], carcols: &[u8]) -> BTreeSet<String> {
+pub fn body_parts(model: &str, variations: &[u8], carcols: &[u8]) -> BTreeMap<String, String> {
     fn parse(data: &[u8]) -> Option<roxmltree::Document<'_>> {
         roxmltree::Document::parse(std::str::from_utf8(data).ok()?).ok()
     }
     let (Some(cars), Some(kits)) = (parse(variations), parse(carcols)) else {
-        return BTreeSet::new();
+        return BTreeMap::new();
     };
     let names: BTreeSet<_> = cars
         .descendants()
@@ -37,6 +37,7 @@ pub fn body_parts(model: &str, variations: &[u8], carcols: &[u8]) -> BTreeSet<St
             if !matches!(
                 slot.as_str(),
                 "VMT_ROOF"
+                    | "VMT_CHASSIS"
                     | "VMT_SKIRT"
                     | "VMT_BUMPER_F"
                     | "VMT_BUMPER_R"
@@ -61,8 +62,8 @@ pub fn body_parts(model: &str, variations: &[u8], carcols: &[u8]) -> BTreeSet<St
         }
     }
     slots
-        .into_values()
-        .filter(|s| s.len() == 1)
-        .flatten()
+        .into_iter()
+        .filter(|(_, names)| names.len() == 1)
+        .filter_map(|(slot, names)| Some((slot, names.into_iter().next()?)))
         .collect()
 }

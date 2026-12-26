@@ -240,6 +240,7 @@ fn bounds(mut points: impl Iterator<Item = [f64; 3]>) -> Option<Bounds> {
 struct Coverage {
     doors: [f64; 2],
     fenders: [f64; 2],
+    quarters: [f64; 2],
     bumper: [f64; 2],
 }
 
@@ -277,6 +278,9 @@ fn coverage(d: &Drawable, (lo, hi): Bounds) -> Option<Coverage> {
                 if (0.70..0.94).contains(&y) {
                     out.fenders[side] += area(1, 2);
                 }
+                if (0.06..0.31).contains(&y) {
+                    out.quarters[side] += area(1, 2);
+                }
             }
             if y > 0.94 && (0.02..0.24).contains(&z) {
                 out.bumper[side] += area(0, 2);
@@ -291,6 +295,24 @@ const BUMPER: u8 = 2;
 const FRONT: u8 = FENDERS | BUMPER;
 
 impl Coverage {
+    // A complete bumper can remain on a body missing all four side panels.
+    // A chassis kit can also be a roll cage or engine detail. Only restore
+    // one automatically when it supplies substantial paint in all four gaps.
+    fn missing_sides(&self) -> bool {
+        (0..2).all(|i| {
+            self.doors[i] > 0.05
+                && self.fenders[i] < self.doors[i] * 0.05
+                && self.quarters[i] < self.doors[i] * 0.10
+        })
+    }
+
+    fn restores_sides(&self, part: &Self) -> bool {
+        self.missing_sides() && (0..2).all(|i| {
+            part.fenders[i] > self.doors[i] * 0.5
+                && part.quarters[i] > self.doors[i] * 0.5
+        })
+    }
+
     fn missing_front(&self) -> bool {
         (0..2).all(|i| {
             self.doors[i] > 0.05
@@ -312,7 +334,7 @@ impl Coverage {
 #[path = "../../../../shared/body_kit.rs"]
 mod body_kit;
 
-fn declared_parts(folder: &Path, model: &str) -> std::collections::BTreeSet<String> {
+fn declared_parts(folder: &Path, model: &str) -> std::collections::BTreeMap<String, String> {
     let read = |name: &str| std::fs::read(folder.join(name)).unwrap_or_default();
     body_kit::body_parts(model, &read("carvariations.meta"), &read("carcols.meta"))
 }
@@ -330,6 +352,13 @@ pub fn attach_shells(
         return records;
     }
     let mut remaining = FRONT;
+    let folder = source.parent().unwrap_or(Path::new("."));
+    let stem = source.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let model = stem
+        .strip_suffix("_hi")
+        .or_else(|| stem.strip_suffix("_mid"))
+        .unwrap_or(stem);
+    let allowed = declared_parts(folder, model);
     let partial = if has_body_shell(base) {
         let Some(lod) = first_lod(&base.drawable) else {
             return records;
@@ -342,30 +371,21 @@ pub fn attach_shells(
         ) else {
             return records;
         };
-        let Some(original) = coverage(&base.drawable, bb).filter(Coverage::missing_front) else {
+        let Some(original) = coverage(&base.drawable, bb)
+            .filter(|c| c.missing_front() || c.missing_sides()) else {
             return records;
         };
-        let folder = source.parent().unwrap_or(Path::new("."));
-        let stem = source.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-        let model = stem
-            .strip_suffix("_hi")
-            .or_else(|| stem.strip_suffix("_mid"))
-            .unwrap_or(stem);
-        Some((bb, original, declared_parts(folder, model)))
+        Some((bb, original))
     } else {
         None
     };
     for shell in paths {
-        if let Some((_, _, allowed)) = &partial {
-            if !allowed.contains(
-                &shell
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_ascii_lowercase(),
-            ) {
-                continue;
-            }
+        let file = shell.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+        let chassis = allowed.get("VMT_CHASSIS") == Some(&file);
+        if (partial.is_none() && chassis)
+            || (partial.is_some() && !allowed.values().any(|name| name == &file))
+        {
+            continue;
         }
         let part = match crate::gta5::read_yft(shell) {
             Ok(part) => part,
@@ -378,11 +398,17 @@ pub fn attach_shells(
                 continue;
             }
         };
-        let fills = if let Some((bb, original, _)) = &partial {
+        let fills = if let Some((bb, original)) = &partial {
             let Some(candidate) = coverage(&part.fragment.drawable, *bb) else {
                 continue;
             };
-            let fills = original.fills(&candidate);
+            let fills = if original.restores_sides(&candidate) {
+                FRONT
+            } else if !chassis && original.missing_front() {
+                original.fills(&candidate)
+            } else {
+                continue;
+            };
             if fills == 0 || fills & remaining != fills {
                 continue;
             }
@@ -438,6 +464,7 @@ pub fn attach_shells(
 pub fn find_shells(folder: &Path, model: &str) -> Vec<PathBuf> {
     let declared = declared_parts(folder, model);
     let mut linked = vec![];
+    let mut chassis = None;
     let prefix = format!("{}_", model.to_ascii_lowercase());
     let mut all = Vec::new();
     let mut roofs = Vec::new();
@@ -462,7 +489,12 @@ pub fn find_shells(folder: &Path, model: &str) -> Vec<PathBuf> {
         if ["_hi", "_mid", "_lo"].iter().any(|s| stem.ends_with(s)) || stem == model {
             continue;
         }
-        if declared.contains(&format!("{stem}.yft")) {
+        let file = format!("{stem}.yft");
+        if declared.get("VMT_CHASSIS") == Some(&file) {
+            chassis = Some(path);
+            continue;
+        }
+        if declared.values().any(|name| name == &file) {
             linked.push(path.clone());
         }
         if !stem.starts_with(&prefix) {
@@ -479,16 +511,13 @@ pub fn find_shells(folder: &Path, model: &str) -> Vec<PathBuf> {
             p.clone(),
         )
     });
-    if !linked.is_empty() {
-        return linked;
-    }
     all.sort();
     roofs.sort();
-    if roofs.is_empty() {
-        all
-    } else {
-        roofs
+    if linked.is_empty() {
+        linked = if roofs.is_empty() { all } else { roofs };
     }
+    linked.extend(chassis);
+    linked
 }
 
 #[cfg(test)]
@@ -836,6 +865,50 @@ mod tests {
                 .as_deref(),
             Some("part_b")
         );
+    }
+
+    #[test]
+    fn full_side_kit_requires_four_gaps_even_with_an_intact_bumper() {
+        let mut base = Coverage {
+            doors: [0.34; 2],
+            bumper: [0.05; 2],
+            fenders: [0.006; 2],
+            quarters: [0.017; 2],
+        };
+        let mut part = Coverage {
+            fenders: [0.53; 2],
+            quarters: [0.31; 2],
+            ..Default::default()
+        };
+        assert!(!base.missing_front());
+        assert!(base.restores_sides(&part));
+        part.quarters[0] = 0.;
+        assert!(!base.restores_sides(&part));
+        part.quarters[0] = 0.31;
+        base.quarters[1] = 0.25;
+        assert!(!base.restores_sides(&part));
+        base.quarters[1] = 0.;
+        base.fenders[0] = 0.3;
+        assert!(!base.restores_sides(&part));
+    }
+
+    #[test]
+    fn chassis_candidate_must_be_unique_and_match_the_kit() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        std::fs::write(folder.join("carvariations.meta"),
+            "<Item><modelName>demo</modelName><kits><Item>kit</Item></kits></Item>").unwrap();
+        let candidate = folder.join("demoparts.yft");
+        std::fs::write(&candidate, b"").unwrap();
+        let row = |name: &str| format!(
+            "<Item><modelName>{name}</modelName><type>VMT_CHASSIS</type><bone>chassis</bone></Item>");
+        let kit = |rows: String| std::fs::write(folder.join("carcols.meta"), format!(
+            "<Item><kitName>kit</kitName><visibleMods>{rows}</visibleMods></Item>")).unwrap();
+        kit(row("demoparts"));
+        assert_eq!(find_shells(folder, "demo"), [candidate]);
+        assert!(find_shells(folder, "other").is_empty());
+        kit(row("demoparts") + &row("second"));
+        assert!(find_shells(folder, "demo").is_empty());
     }
 
     #[test]
