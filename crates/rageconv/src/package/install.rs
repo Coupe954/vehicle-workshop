@@ -442,7 +442,16 @@ fn stamp(src: &Path) -> Result<String> {
         &Identifier::current(src)?,
         &mods::load_selection(&src.join(mods::FILE))?,
         wheels::choice(src)?,
+        saved_paint(src)?,
     )
+}
+
+fn saved_paint(src: &Path) -> Result<PaintChoice> {
+    let file = src.join(paint_choice::FILE);
+    if file.try_exists()? {
+        plain(&file)?;
+    }
+    Ok(PaintChoice::load(src)?)
 }
 
 fn stamp_with(
@@ -452,6 +461,7 @@ fn stamp_with(
     id: &Identifier,
     selected_mods: &mods::Selection,
     wheel_choice: wheels::Wheels,
+    paint: PaintChoice,
 ) -> Result<String> {
     let mut files = vec![std::env::current_exe()?];
     for f in fs::read_dir(src)? {
@@ -490,6 +500,10 @@ fn stamp_with(
     if !selected_mods.is_empty() {
         hash.update(mods::FILE.as_bytes());
         hash.update(serde_json::to_vec(selected_mods)?);
+    }
+    if paint != PaintChoice::Original {
+        hash.update(paint_choice::FILE.as_bytes());
+        hash.update(paint.text().as_bytes());
     }
     let width_scale = wheels::width_scale();
     if (width_scale - 1.0).abs() > f64::EPSILON {
@@ -598,6 +612,20 @@ fn stage_wheels(src: &Path, temp: &Path, choice: wheels::Wheels, moves: &mut Vec
     Ok(())
 }
 
+fn stage_paint(src: &Path, temp: &Path, paint: PaintChoice, moves: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
+    let file = src.join(paint_choice::FILE);
+    if file.try_exists()? {
+        plain(&file)?;
+        moves.push((file.clone(), temp.join("prior-paint")));
+    }
+    if paint != PaintChoice::Original {
+        let staged = temp.join("new-paint");
+        fs::write(&staged, paint.json())?;
+        moves.push((staged, file));
+    }
+    Ok(())
+}
+
 fn prepare(
     vi: &Path,
     src: &Path,
@@ -610,6 +638,7 @@ fn prepare(
     identifier: Option<&Identifier>,
     mod_edits: Option<&mods::Selection>,
     wheel_edit: Option<wheels::Wheels>,
+    paint: Option<PaintChoice>,
 ) -> Result<PathBuf> {
     plain(src)?;
     let saved = tuning::load(src)?;
@@ -622,7 +651,9 @@ fn prepare(
     let selected_mods = mod_edits.unwrap_or(&saved_mods);
     let saved_wheels = wheels::choice(src)?;
     let active_wheels = wheel_edit.unwrap_or(saved_wheels);
-    let key = stamp_with(src, tune, active, id, selected_mods, active_wheels)?;
+    let prior_paint = saved_paint(src)?;
+    let colours = paint.unwrap_or(prior_paint);
+    let key = stamp_with(src, tune, active, id, selected_mods, active_wheels, colours)?;
     let ready = cache.join("rust-ready");
     if !force
         && fs::read_to_string(ready.join("rvr-source.txt")).is_ok_and(|s| s == key)
@@ -632,12 +663,13 @@ fn prepare(
         return Ok(ready);
     }
     let temp = tempfile::tempdir_in(cache)?;
-    let folder = vehicle::build(vi, src, name, temp.path(), layouts, tune, active, selected_mods, active_wheels)?;
+    let folder = vehicle::build(vi, src, name, temp.path(), layouts, tune, active, selected_mods, active_wheels, colours)?;
     native_audio::prepare(src, &folder)?;
     if *id != Identifier::default() {
         fs::write(folder.join(identifier::PACKAGE), serde_json::to_vec(id)?)?;
     }
-    if stamp_with(src, tune, active, id, selected_mods, active_wheels)? != key || tuning::load(src)? != saved
+    if stamp_with(src, tune, active, id, selected_mods, active_wheels, colours)? != key || tuning::load(src)? != saved
+        || saved_paint(src)? != prior_paint
         || Identifier::current(src)? != saved_id
         || plate::load(&src.join(plate::FILE))? != saved_plate
         || mods::load_selection(&src.join(mods::FILE))? != saved_mods
@@ -686,6 +718,7 @@ pub fn change(
     identifier: Option<&Identifier>,
     mod_edits: Option<&mods::Selection>,
     wheel_edit: Option<wheels::Wheels>,
+    paint: Option<PaintChoice>,
 ) -> Result<()> {
     let base = name
         .strip_suffix("_gta5")
@@ -719,8 +752,8 @@ pub fn change(
             });
         }
         dir(&cache)?;
-        let changed = edits.is_some() || design.is_some() || identifier.is_some() || mod_edits.is_some() || wheel_edit.is_some();
-        prepare(vi, &src, name, &cache, layouts, changed, edits, design, identifier, mod_edits, wheel_edit)?;
+        let changed = edits.is_some() || design.is_some() || identifier.is_some() || mod_edits.is_some() || wheel_edit.is_some() || paint.is_some();
+        prepare(vi, &src, name, &cache, layouts, changed, edits, design, identifier, mod_edits, wheel_edit, paint)?;
         if changed {
             let temp = tempfile::tempdir_in(app)?;
             let mut moves = vec![];
@@ -738,6 +771,9 @@ pub fn change(
             }
             if let Some(choice) = wheel_edit {
                 stage_wheels(&src, temp.path(), choice, &mut moves)?;
+            }
+            if let Some(paint) = paint {
+                stage_paint(&src, temp.path(), paint, &mut moves)?;
             }
             publish(&moves)?;
         }
@@ -854,7 +890,7 @@ pub fn change(
             }
             plain(library)?;
             dir(&cache)?;
-            let ready = prepare(vi, &src, name, &cache, layouts, rebuild, edits, design, identifier, mod_edits, wheel_edit)?;
+            let ready = prepare(vi, &src, name, &cache, layouts, rebuild, edits, design, identifier, mod_edits, wheel_edit, paint)?;
             if let Some(tune) = edits {
                 stage_tune(&src, trash.path(), tune, &mut moves)?;
             }
@@ -869,6 +905,9 @@ pub fn change(
             }
             if let Some(choice) = wheel_edit {
                 stage_wheels(&src, trash.path(), choice, &mut moves)?;
+            }
+            if let Some(paint) = paint {
+                stage_paint(&src, trash.path(), paint, &mut moves)?;
             }
             let dst = stage.join("vehicle");
             fs::create_dir_all(dst.join("addon"))?;
@@ -994,7 +1033,7 @@ mod tests {
         publish(&moves)?;
         let applied = stamp(&src)?;
         assert_ne!(applied, original);
-        assert_eq!(applied, stamp_with(&src, &Settings::default(), Some(&first), &Identifier::default(), &mods::Selection::new(), wheels::Wheels::Own)?);
+        assert_eq!(applied, stamp_with(&src, &Settings::default(), Some(&first), &Identifier::default(), &mods::Selection::new(), wheels::Wheels::Own, PaintChoice::Original)?);
         assert_eq!(stamp(&other)?, original);
         let second = design("XYZ")?;
         let mut other_moves = vec![];
@@ -1016,6 +1055,29 @@ mod tests {
         assert_eq!(stamp(&src)?, original);
         assert!(!src.join(plate::FILE).exists());
         assert_eq!(stamp(&other)?, other_key);
+        Ok(())
+    }
+
+    #[test]
+    fn paint_is_saved_with_the_import_and_original_removes_it() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let src = tmp.path().join("source");
+        fs::create_dir(&src)?;
+        let original = stamp(&src)?;
+        let mut keys = HashSet::from([original.clone()]);
+        for paint in [PaintChoice::Unlocked, PaintChoice::Colour([1, 2, 3]), PaintChoice::Colour([1, 2, 4])] {
+            let temp = tempfile::tempdir_in(tmp.path())?;
+            let mut moves = vec![];
+            stage_paint(&src, temp.path(), paint, &mut moves)?;
+            publish(&moves)?;
+            assert_eq!(saved_paint(&src)?, paint);
+            assert!(keys.insert(stamp(&src)?));
+        }
+        let mut moves = vec![];
+        stage_paint(&src, tmp.path(), PaintChoice::Original, &mut moves)?;
+        publish(&moves)?;
+        assert!(!src.join(paint_choice::FILE).exists());
+        assert_eq!(stamp(&src)?, original);
         Ok(())
     }
 
@@ -1050,7 +1112,7 @@ mod tests {
         stage_tune(&src, tmp.path(), &first, &mut moves)?;
         publish(&moves)?;
         assert_ne!(stamp(&src)?, original);
-        assert_eq!(stamp(&src)?, stamp_with(&src, &first, None, &Identifier::default(), &mods::Selection::new(), wheels::Wheels::Own)?);
+        assert_eq!(stamp(&src)?, stamp_with(&src, &first, None, &Identifier::default(), &mods::Selection::new(), wheels::Wheels::Own, PaintChoice::Original)?);
         let mut moves = vec![];
         stage_tune(&src, tmp.path(), &Settings::default(), &mut moves)?;
         moves.push((src.join("missing"), src.join("target")));

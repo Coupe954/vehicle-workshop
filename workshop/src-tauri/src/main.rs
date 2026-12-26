@@ -381,6 +381,18 @@ async fn car_mods(app: tauri::AppHandle, name: String) -> Result<serde_json::Val
 }
 
 #[tauri::command]
+async fn car_paint(app: tauri::AppHandle, name: String) -> Result<serde_json::Value> {
+    let dir = data(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = name.strip_suffix("_gta5").ok_or("Expected an imported vehicle")?;
+        let source = converter::source(&dir.join("imports"), base)?;
+        let mut cmd = std::process::Command::new(converter::binary());
+        cmd.current_dir(project()).args(["workshop", "paint"]).arg(source);
+        command_json(cmd)
+    }).await.map_err(err)?
+}
+
+#[tauri::command]
 async fn car_plate_support(app: tauri::AppHandle, name: String) -> Result<bool> {
     let dir = data(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -427,6 +439,7 @@ async fn change_package(
     identifier: Option<serde_json::Value>,
     mods: Option<serde_json::Value>,
     wheels: Option<String>,
+    paint: Option<String>,
     tune: Option<TuneSettings>,
     wheel_width_pct: Option<u32>,
     progress: tauri::ipc::Channel<String>,
@@ -482,6 +495,12 @@ async fn change_package(
                 return Err("Unexpected wheel choice for this operation".into());
             }
             cmd.arg("--wheels").arg(wheels);
+        }
+        if let Some(paint) = paint {
+            if !matches!(action.as_str(), "prepare" | "rebuild") {
+                return Err("Unexpected paint for this operation".into());
+            }
+            cmd.arg("--paint").arg(paint);
         }
         if restore_plates == Some(true) {
             if plate.is_some() || !matches!(action.as_str(), "prepare" | "rebuild") {
@@ -841,6 +860,7 @@ fn main() {
             car_tuning,
             car_identifier,
             car_mods,
+            car_paint,
             engine_audio,
             engine_clip,
             car_plate,

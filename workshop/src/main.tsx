@@ -556,9 +556,9 @@ function Workshop(){
     const {name}=car
     const plateChanged=!!(changes?.plate||changes?.restorePlates)
     const modsChanged=!!(changes?.mods||changes?.wheels)
-    const kind=!changes?"Install":changes.tune?(plateChanged||changes.identifier||modsChanged?"Handling and design":"Handling"):
-      modsChanged&&!plateChanged&&!changes.identifier?"Apply mods":
-      changes.identifier||modsChanged?"Apply design":changes.restorePlates?"Restore plates":"Apply plate"
+    const kind=!changes?"Install":changes.tune?(plateChanged||changes.identifier||changes.paint||modsChanged?"Handling and design":"Handling"):
+      modsChanged&&!plateChanged&&!changes.identifier&&!changes.paint?"Apply mods":
+      changes.identifier||changes.paint||modsChanged?"Apply design":changes.restorePlates?"Restore plates":"Apply plate"
     const reserved=packages.items.filter(j=>j.kind==="Install"&&!installed.some(c=>c.name===j.name))
     if(kind==="Install"&&installed.length+reserved.length>=vehicle_limit){
       if(installed.length>=vehicle_limit)setLimitReason("blocked")
@@ -582,7 +582,7 @@ function Workshop(){
         const action=!changes?"install":current.installed?"rebuild":"prepare"
         await packageJob(root,name,action,changes)
         setPrepErrors(prev=>({...prev,[name]:""}))
-        if((plateChanged||changes?.mods)&&current.source)queuePreview(current.source,true)
+        if((plateChanged||changes?.mods||changes?.paint)&&current.source)queuePreview(current.source,true)
         const after=await refresh()
         if(changes)setEditVersions(prev=>({...prev,[name]:(prev[name]??0)+1}))
         if(after.root!==root||action!=="prepare"&&!after.cars.some(c=>c.name===name&&c.installed&&(action==="install"||c.build?.status==="current")))

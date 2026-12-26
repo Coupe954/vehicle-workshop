@@ -442,6 +442,8 @@ pub struct PrepareOptions {
     pub texture_assets: Option<HashMap<String, Texture>>,
     pub tank: bool,
     pub primary_color: Option<[u8; 3]>,
+    /// The primary colour was picked by the user, so every body panel has to show it.
+    pub picked_paint: bool,
     pub pearl: Option<[u8; 3]>,
     pub secondary_trim: Option<[u8; 3]>,
     pub bike_paint: Option<[u8; 3]>,
@@ -541,6 +543,34 @@ fn fixed_paint_eligible(
         }
         _ => false,
     }
+}
+
+/// The panel texture of the car when it has a pattern. A plain one is replaced by the colour itself.
+fn patterned_base(shader: &Shader, assets: &HashMap<String, Texture>) -> Option<String> {
+    let name = shader.params.iter().find(|p| p.name.as_deref() == Some("DiffuseSampler"))?
+        .value.get("name")?.as_str()?.to_lowercase();
+    let tex = assets.get(&name)?;
+    let rgba = decode_rgba_bytes(tex.mips.first()?, tex.width, tex.height, tex.dxgi_format).ok()?;
+    let first = rgba.get(..3)?;
+    rgba.chunks_exact(4).any(|p| (0..3).any(|i| p[i].abs_diff(first[i]) > 8)).then_some(name)
+}
+
+#[test]
+fn only_a_patterned_panel_texture_is_kept_under_a_picked_colour() {
+    let mut reference = Dict::new();
+    reference.set("name", "Paint");
+    let shader = Shader {
+        params: vec![crate::ir::ShaderParam {
+            name: Some("DiffuseSampler".into()), value: Value::Dict(reference), ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let assets = |pixels: Vec<u8>| HashMap::from([("paint".to_string(), Texture {
+        width: 2, height: 1, dxgi_format: 28, mips: vec![pixels], ..Default::default()
+    })]);
+    assert_eq!(patterned_base(&shader, &assets(vec![218, 218, 218, 255, 218, 218, 218, 255])), None);
+    assert_eq!(patterned_base(&shader, &assets(vec![218, 218, 218, 255, 90, 90, 90, 255])).as_deref(), Some("paint"));
+    assert_eq!(patterned_base(&shader, &HashMap::new()), None);
 }
 
 #[test]
@@ -1622,6 +1652,12 @@ pub fn materials_and_geometry(
             Some("standard_vehicle_2lyr") | Some("standard_vehicle_2lyr_lod")
         );
         let mut full_livery_applied = false;
+        // The game ignores a tint on its layered paint, so a picked colour is always baked.
+        let picked = o.primary_color.filter(|_| {
+            o.picked_paint
+                && (has_list_prefix(&plan, [2.0, 1.0, 1.0])
+                    || (has_list_prefix(&plan, [2.0, 2.0, 2.0]) && o.secondary_swatch == o.paint_swatch))
+        });
         if !custom && two_lyr && plan.v_shader.starts_with("vehicle_paint") {
             if let (Some(namespace), Some(assets)) = (&o.finish_namespace, assets) {
                 let second_name = rec.descriptor.params.iter().find_map(|p| {
@@ -1631,18 +1667,21 @@ pub fn materials_and_geometry(
                 });
                 if let Some(n) = second_name {
                     let low = n.to_ascii_lowercase();
-                    if !skins.contains(&low) {
+                    // A shared specular map in the livery slot is not artwork, so it must not block the colour.
+                    let shared = picked.is_some() && low.starts_with("vehicle_generic_");
+                    if !skins.contains(&low) && !shared {
                         if let Some(tex) = assets.get(&low).filter(|t| !t.mips.is_empty()) {
                             if let Ok(mut rgba) = decode_rgba_bytes(&tex.mips[0], tex.width, tex.height, tex.dxgi_format) {
                                 if rgba.chunks_exact(4).any(|px| px[3] > 0) {
                                     let opaque_px = rgba.chunks_exact(4).filter(|px| px[3] >= 128).count();
                                     let full_livery = match o.livery_paintable {
+                                        _ if picked.is_some() => true,
                                         Some(true) => false,
                                         Some(false) => true,
                                         None => opaque_px * 2 >= rgba.len() / 4,
                                     };
                                     let [bg_r, bg_g, bg_b] = if full_livery {
-                                        o.livery_bg.unwrap_or([255, 255, 255])
+                                        o.livery_bg.or(picked).unwrap_or([255, 255, 255])
                                     } else {
                                         [255, 255, 255]
                                     };
@@ -1653,7 +1692,10 @@ pub fn materials_and_geometry(
                                         px[2] = ((bg_b as u16 * (255 - a) + px[2] as u16 * a) / 255) as u8;
                                         px[3] = 255;
                                     }
-                                    let tex_name = format!("{namespace}/livery_{low}");
+                                    let tex_name = match picked {
+                                        Some(_) => format!("{namespace}/livery_{low}_{bg_r:02x}{bg_g:02x}{bg_b:02x}"),
+                                        None => format!("{namespace}/livery_{low}"),
+                                    };
                                     let jh = crate::hashes::joaat(&tex_name);
                                     let mut k = 0xcbf29ce484222325u64;
                                     for b in tex_name.as_bytes() {
@@ -1800,9 +1842,9 @@ pub fn materials_and_geometry(
                 None
             };
             let swatch = swatch.filter(|_| {
-                o.livery.is_none()
-                    && reg.contains("standard_vehicle")
-                    && fixed_paint_eligible(&plan, d5.shaders.get(index), assets)
+                reg.contains("standard_vehicle")
+                    && (picked.is_some()
+                        || (o.livery.is_none() && fixed_paint_eligible(&plan, d5.shaders.get(index), assets)))
             });
             if let Some((name, key, hash)) = swatch {
                 let mut fixed = reg.instantiate("standard_vehicle", Some(3))?;
@@ -1811,6 +1853,12 @@ pub fn materials_and_geometry(
                 fixed.set_texture("DiffuseTex", Some(&format!("{key:016X}")), "single authored car paint", Some(*hash))?;
                 let slot = fixed.schema.param("DiffuseTex")?.slot.ok_or("Missing diffuse slot")? as usize;
                 fixed.textures[slot].as_mut().ok_or("Missing paint texture")?.set("source_texture", name.as_str());
+                if let (Some(colour), Some(namespace), Some(assets)) = (picked, &o.finish_namespace, assets) {
+                    if let Some(base) = source.and_then(|s| patterned_base(s, assets)) {
+                        crate::materials::finish::bind_colour_texture(&mut fixed, namespace, assets, finishes, &base, colour,
+                            crate::materials::finish::ColourOp::Panel)?;
+                    }
+                }
                 if primary && !o.paint_layers.contains_key(&index) && !o.matte_trim.contains(&index) {
                     if let (Some(base), Some(pearl), Some(namespace), Some(assets)) = (
                         o.primary_color, source.and_then(|s| crate::preview_style::pearl_finish(s, o.pearl)),
