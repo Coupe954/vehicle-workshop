@@ -215,32 +215,66 @@ fn parse_carcols_mod_names(bytes: &[u8]) -> BTreeSet<String> {
     out
 }
 
-/// Every part file of the kits that this model uses, alternatives included.
-fn kit_parts(model: &str, variations: &[u8], carcols: &[u8]) -> BTreeSet<String> {
-    let text = String::from_utf8_lossy(variations);
-    let Ok(cars) = roxmltree::Document::parse(text.trim_start_matches('\u{feff}')) else {
+fn carcols_kit_parts(model: &str, variations: &[u8], carcols: &[u8]) -> BTreeSet<String> {
+    let mut kits = BTreeSet::new();
+    if let Ok(text) = std::str::from_utf8(variations) {
+        if let Ok(doc) = roxmltree::Document::parse(text) {
+            for item in doc.descendants().filter(|n| n.has_tag_name("Item")) {
+                let Some(m) = item
+                    .children()
+                    .find(|n| n.has_tag_name("modelName"))
+                    .and_then(|n| n.text())
+                else {
+                    continue;
+                };
+                if !m.trim().eq_ignore_ascii_case(model) {
+                    continue;
+                }
+                if let Some(knode) = item.children().find(|n| n.has_tag_name("kits")) {
+                    for k in knode.descendants().filter(|n| n.has_tag_name("Item")) {
+                        if let Some(t) = k.text().map(str::trim).filter(|t| !t.is_empty()) {
+                            kits.insert(t.to_ascii_lowercase());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if kits.is_empty() {
         return BTreeSet::new();
+    }
+    let mut out = BTreeSet::new();
+    let Ok(text) = std::str::from_utf8(carcols) else {
+        return out;
     };
-    let field = |row: roxmltree::Node, tag: &str| row.children().find(|n| n.has_tag_name(tag))
-        .and_then(|n| n.text()).unwrap_or("").trim().to_ascii_lowercase();
-    let kits: BTreeSet<_> = cars.descendants()
-        .filter(|r| r.has_tag_name("Item") && field(*r, "modelName") == model.to_ascii_lowercase())
-        .flat_map(|r| r.children().filter(|n| n.has_tag_name("kits")))
-        .flat_map(|r| r.children().filter(|n| n.has_tag_name("Item")))
-        .filter_map(|n| n.text()).map(|s| s.trim().to_ascii_lowercase()).collect();
-    let carcols = String::from_utf8_lossy(carcols);
-    carcols.split("<kitName>").skip(1)
-        .filter(|kit| kit.split_once("</kitName>").is_some_and(|(name, _)| kits.contains(&name.trim().to_ascii_lowercase())))
-        .flat_map(|kit| parse_carcols_mod_names(kit.as_bytes()))
-        .map(|name| format!("{name}.yft"))
-        .collect()
-}
-
-// Inside a `<base>_mods.rpf` walk only that model's part YFTs belong to the vehicle.
-fn part(name: &str, base: &str) -> bool {
-    name.strip_suffix(".yft")
-        .and_then(|stem| stem.strip_prefix(base))
-        .is_some_and(|rest| rest.starts_with('_') && !matches!(rest, "_hi" | "_mid" | "_lo"))
+    let Ok(doc) = roxmltree::Document::parse(text) else {
+        return out;
+    };
+    for kit in doc.descendants().filter(|n| n.has_tag_name("Item")) {
+        let Some(kname) = kit
+            .children()
+            .find(|n| n.has_tag_name("kitName"))
+            .and_then(|n| n.text())
+            .map(|s| s.trim().to_ascii_lowercase())
+        else {
+            continue;
+        };
+        if !kits.is_empty() && !kits.contains(&kname) {
+            continue;
+        }
+        for section in ["visibleMods", "linkMods"] {
+            if let Some(sec) = kit.children().find(|n| n.has_tag_name(section)) {
+                for node in sec.descendants() {
+                    if node.has_tag_name("modelName") || node.parent().is_some_and(|p| p.has_tag_name("linkedModels")) && node.has_tag_name("Item") {
+                        if let Some(t) = node.text().map(str::trim).filter(|t| !t.is_empty()) {
+                            out.insert(t.to_ascii_lowercase());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 // Scope identical metadata names to their source folder or top-level DLC.
@@ -395,11 +429,12 @@ impl Catalog {
         if !attachments.is_empty() {
             let variations = files.get("carvariations.meta").copied().unwrap_or_default();
             let carcols = files.get("carcols.meta").copied().unwrap_or_default();
-            let mut declared = body_kit::body_parts(name, variations, carcols);
-            declared.extend(kit_parts(name, variations, carcols));
+            let declared = body_kit::body_parts(name, variations, carcols);
+            let kit_parts = carcols_kit_parts(name, variations, carcols);
             for (owner, parts) in attachments {
                 for (file, bytes) in parts {
-                    if owner != name && !declared.contains(file) {
+                    let stem = file.strip_suffix(".yft").unwrap_or(file);
+                    if owner != name && !declared.contains(file) && !kit_parts.contains(stem) {
                         continue;
                     }
                     if files.insert(file.as_str(), bytes.as_slice()).is_some() {
@@ -587,9 +622,6 @@ impl Import {
                 .ok_or("Invalid RPF name.")?;
             let name = base(&String::from_utf8_lossy(&tail[..len])).map_err(Fatal)?;
             self.has_map |= name.ends_with(".ymap");
-            if container.strip_suffix("_mods.rpf").is_some_and(|owner| !part(&name, owner)) {
-                continue;
-            }
             if !wanted(&name) {
                 continue;
             }
@@ -1259,7 +1291,7 @@ mod tests {
     }
 
     #[test]
-    fn kit_alias_is_scoped_and_keeps_alternatives() {
+    fn kit_alias_is_scoped_and_skips_alternatives() {
         let cars = nested(&[("car.yft", b"base"), ("other.yft", b"other")]);
         let parts = nested(&[("kit_roof_1.yft", b"fenders"), ("kit_skirt_1.yft", b"bumper"),
             ("kit_b1.yft", b"a"), ("kit_b2.yft", b"b")]);
@@ -1280,8 +1312,8 @@ mod tests {
         assert_eq!(files["kit_skirt_1.yft"], b"bumper");
         assert_eq!(files["kit_b1.yft"], b"a");
         assert_eq!(files["kit_b2.yft"], b"b");
-        assert!(!catalog.files("other").unwrap().contains_key("kit_b1.yft"));
         assert!(!catalog.files("other").unwrap().contains_key("kit_roof_1.yft"));
+        assert!(!catalog.files("other").unwrap().contains_key("kit_b1.yft"));
     }
 
     #[test]

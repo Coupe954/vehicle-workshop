@@ -417,6 +417,9 @@ pub struct ConvertArgs {
     pub keep_unmapped_lods: bool,
     pub mods: Vec<crate::convert::mods::ModAttachment>,
     pub livery: Option<String>,
+    pub livery_paintable: Option<bool>,
+    pub livery_bg: Option<[u8; 3]>,
+    pub hidden_extras: std::collections::BTreeSet<String>,
     pub shells: Vec<String>,
 }
 
@@ -625,6 +628,9 @@ pub struct ConvertOptions {
     pub mods: Vec<crate::convert::mods::ModAttachment>,
     pub mod_cache: Option<crate::convert::mods::ModCache>,
     pub livery: Option<String>,
+    pub livery_paintable: Option<bool>,
+    pub livery_bg: Option<[u8; 3]>,
+    pub hidden_extras: std::collections::BTreeSet<String>,
     pub shells: Vec<PathBuf>,
 }
 
@@ -660,6 +666,9 @@ impl Default for ConvertOptions {
             mods: vec![],
             mod_cache: None,
             livery: None,
+            livery_paintable: None,
+            livery_bg: None,
+            hidden_extras: Default::default(),
             shells: vec![],
         }
     }
@@ -677,6 +686,7 @@ fn load_body(yft: &str, o: &ConvertOptions, report: &mut ConversionReport) -> Re
 
 fn prepare_body(mut g5: crate::gta5::Gta5Fragment, yft: &str, o: &ConvertOptions, report: &mut ConversionReport) -> Result<crate::gta5::Gta5Fragment, String> {
     crate::convert::mods::apply_mods(&mut g5.fragment, yft, &o.mods, o.mod_cache.as_ref(), report)?;
+    crate::convert::mods::hide_bones(&mut g5.fragment, &o.hidden_extras);
     for (li, lod) in g5.fragment.drawable.lods.iter_mut().enumerate() {
         let Some(lod) = lod else { continue };
         for (mi, model) in lod.models.iter_mut().enumerate() {
@@ -1148,20 +1158,8 @@ fn convert_level(
     } else {
         Default::default()
     };
-    if primary.or(bike_paint).is_some() && o.livery.is_none() {
+    if primary.or(bike_paint).is_some() {
         paint_layers.extend(local.liveries);
-    }
-    // Material choices read the parsed shaders, so the chosen livery has to be there as well.
-    if let Some(livery) = &o.livery {
-        for s in &mut g5.fragment.drawable.shaders {
-            if !s.name.as_deref().is_some_and(|n| n.starts_with("vehicle_paint")) { continue; }
-            for p in s.params.iter_mut().filter(|p| p.name.as_deref() == Some("DiffuseSampler2")) {
-                let Value::Dict(d) = &mut p.value else { continue };
-                if d.get("name").and_then(Value::as_str).is_some_and(|n| n.to_ascii_lowercase().contains("_sign_")) {
-                    d.set("name", livery.as_str());
-                }
-            }
-        }
     }
     let mut expected = vec![];
     let mut patches = vec![];
@@ -1211,6 +1209,8 @@ fn convert_level(
         preserve_skin: boat || fixed_wing,
         alpha_badges: boat || fixed_wing,
         livery: o.livery.clone(),
+        livery_paintable: o.livery_paintable,
+        livery_bg: o.livery_bg,
         extra_shader_records,
         ..rig_options(yft, o)
     };
@@ -1722,6 +1722,9 @@ pub fn convert_with_movers(a: &ConvertArgs, window_movers: Vec<crate::gta6::wind
         secondary_color: a.secondary_color,
         mods: a.mods.clone(),
         livery: a.livery.clone(),
+        livery_paintable: a.livery_paintable,
+        livery_bg: a.livery_bg,
+        hidden_extras: a.hidden_extras.clone(),
         shells: a.shells.iter().map(PathBuf::from).collect(),
         ..Default::default()
     };
