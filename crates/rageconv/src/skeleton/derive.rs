@@ -1991,6 +1991,10 @@ fn straighten_lights(src: &Skeleton, report: &mut Option<&mut ConversionReport>)
         let straight = (0..3).all(|r| (0..3).all(|c| la::isclose(old[i][r][c], old[root][r][c], 1e-4)));
         // Below a joint with a scale, a joint can't stand straight.
         let rigid = |parent: usize| local(&old[parent], &old[root]).is_ok();
+        // A moving lamp must point forward at the open end of its stroke.
+        if b.extras.get("popup_aim").is_some() {
+            continue;
+        }
         if light && plain && !straight && usize::try_from(b.parent).is_ok_and(rigid) {
             for r in 0..3 {
                 new[i][r][..3].copy_from_slice(&old[root][r][..3]);

@@ -159,7 +159,7 @@ fn pieces(faces: Vec<Lamp>) -> Vec<Vec<Lamp>> {
 }
 
 /// The lamp material with the pictures and the colour of a glowing one.
-fn lamp_shader(shaders: &mut Vec<Shader>, original: i64) -> i64 {
+pub(super) fn lamp_shader(shaders: &mut Vec<Shader>, original: i64) -> i64 {
     if let Some(copy) = shaders.iter().position(|s| source(s).is_some_and(|i| i as i64 == original)) {
         return copy as i64;
     }

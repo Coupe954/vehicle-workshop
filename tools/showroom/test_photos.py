@@ -11,11 +11,63 @@ import json
 from PIL import Image
 
 import photos
+import popup
 import roof_demo
 import scenery
 
 
 class PhotoTests(unittest.TestCase):
+    def test_popup_needs_a_supported_conversion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            car = Path(tmp) / popup.MODEL
+            car.mkdir()
+            manifest = car / "rvr-package.ini"
+            manifest.write_text("[package]\nroof = fixed\n[files]\n")
+            self.assertFalse(popup.enabled(car))
+            manifest.write_text("[package]\nroof = fixed\npopup_headlights = true\n[files]\n")
+            self.assertFalse(popup.enabled(car))
+            (car / "addon").mkdir()
+            (car / "addon" / f"va_{car.name}.zcd").touch()
+            self.assertTrue(popup.enabled(car))
+            other = car.rename(Path(tmp) / "other_gta5")
+            self.assertFalse(popup.enabled(other))
+            (other / "addon" / "va_other_gta5.zcd").touch()
+            self.assertTrue(popup.enabled(other))
+
+    def test_door_popup_does_not_need_a_roof_clip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            car = Path(tmp)
+            ini = car / "rvr-package.ini"
+            ini.write_text("[package]\npopup_headlights = door_dside_r\n[files]\n")
+            self.assertTrue(popup.enabled(car))
+            ini.write_text("[package]\n[files]\npopup_headlights = door_dside_r\n")
+            self.assertFalse(popup.enabled(car))
+
+    def test_popup_demo_measures_both_lamps_before_saving(self):
+        for model, travel in [(popup.MODEL, .091), ("70zr1_gta5", .148), ("other_gta5", .12)]:
+            with self.subTest(model=model):
+                self.check_popup_cycle(model, travel)
+
+    def check_popup_cycle(self, model, travel):
+        # The controller may report open one frame before the right lamp catches up.
+        readings = iter([(0, 0, 0), (1, .04, .04), (2, travel, 0), (2, travel, travel),
+                         (3, .045, .045), (0, 0, 0)])
+        commands = []
+
+        def run(action):
+            if action == "popup-state":
+                state, left, right = next(readings)
+                return dict(state=state, left=left, right=right, paired=model == "70zr1_gta5")
+            if action != "sweep":
+                commands.append(action)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(popup.time, "sleep"):
+            popup.capture(Path(tmp), lambda pose: None, lambda: Image.new("RGB", (1, 1)), run, model=model)
+            extra = ["popup-high"] if model == "70zr1_gta5" else []
+            self.assertEqual(commands, ["popup-driver", "illuminate", *extra, "dim"])
+            self.assertEqual(len(list(Path(tmp).glob("*.png"))), 5 + len(extra))
+            self.assertEqual(len(json.loads((Path(tmp) / "popup.json").read_text())), 6)
+
     def test_native_roof_requires_motion_in_both_directions(self):
         samples = iter([(0, .1357), (1, .1357), (1, -.42), (2, -.8911),
                         (3, -.89), (3, -.35), (0, .1357)])

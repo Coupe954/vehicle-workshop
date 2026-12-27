@@ -13,6 +13,7 @@ pub mod layout;
 pub mod panel_returns;
 pub mod reader;
 mod recovery;
+pub use recovery::popup_door;
 pub(crate) use recovery::island_indices;
 pub mod schemas;
 pub mod synth;

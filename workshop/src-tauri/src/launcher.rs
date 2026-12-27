@@ -12,6 +12,8 @@ use std::{
 pub mod vehicle_limit;
 #[path = "../../../shared/vehicle_labels.rs"]
 mod vehicle_labels;
+#[path = "../../../shared/popups.rs"]
+mod popups;
 
 pub const SUSPECT_EXE: &str = "victory-suspect.exe";
 const RUNNERS: &[&str] = &["vodka.exe", "vodka-continued.exe", SUSPECT_EXE, "darner.exe"];
@@ -244,6 +246,7 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
         copy_file(&src.join(HANDLING), &tmp.join(HANDLING))?;
         check(&tmp.join(HANDLING), &info["vtol"]["sha256"])?;
     }
+    let mut popup_models = Vec::new();
     for id in names {
         let name = id
             .as_str()
@@ -272,6 +275,19 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
             }
         }
         let ini = fs::read_to_string(out.join("rvr-package.ini"))?;
+        let popup = popups::enabled(&ini);
+        let door = popups::door(&ini);
+        let has_roof = ini.lines().take_while(|s| s.trim() != "[files]").any(|s| s.trim() == "roof = convertible");
+        if popup && (door || has_roof) {
+            return Err(invalid("Conflicting headlight controllers"));
+        }
+        if popup || door {
+            if popup && !ini.lines().take_while(|s| s.trim() != "[files]").any(|s|matches!(s.trim(), "roof = fixed" | "roof = open")) {
+                return Err(invalid("Pop-up headlights need an unused roof controller"));
+            }
+            popup_models.push((name, door));
+        }
+        let mut animation = false;
         let mut section = "";
         let mut identity = false;
         let mut supported = false;
@@ -298,8 +314,9 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
                     let (stem, ext) = k
                         .rsplit_once('.')
                         .ok_or_else(|| invalid("Invalid package file"))?;
-                    if !safe_name(stem) || !stem.starts_with(name) || !matches!(ext, "zft" | "zmt")
-                    {
+                    if (popup || (door && has_roof)) && ext == "zcd" && stem == format!("va_{name}") {
+                        animation = true;
+                    } else if !safe_name(stem) || !stem.starts_with(name) || !matches!(ext, "zft" | "zmt") {
                         return Err(invalid("Unexpected add-on resource"));
                     }
                     let file = rel.join("addon").join(k);
@@ -312,6 +329,9 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
                 ("[delta]", "sha256") => check(&out.join("rvr-delta.txt"), &Value::from(v))?,
                 _ => {}
             }
+        }
+        if (popup || (door && has_roof)) && !animation {
+            return Err(invalid("Missing pop-up headlight animation"));
         }
         if !identity || !supported || !converted {
             return Err(invalid("Package name mismatch"));
@@ -342,7 +362,22 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
             return Err(invalid("Unsupported extra resources in add-on"));
         }
     }
-    Ok(names.len())
+    let count = names.len();
+    let has_popups = !popup_models.is_empty();
+    if has_popups != info.get("popup_script_sha256").is_some() {
+        return Err(invalid("Inconsistent pop-up headlight registration"));
+    }
+    if has_popups {
+        // Never import executable scripts from a collection. Record the digest
+        // of the local controller so future upgrades can check ownership.
+        let script = popups::controller(&popup_models)?;
+        let mut updated = info;
+        fs::write(tmp.join(popups::SCRIPT), &script)?;
+        let sum: String = Sha256::digest(script.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+        updated["popup_script_sha256"] = Value::from(sum);
+        fs::write(tmp.join(REPORT), serde_json::to_vec_pretty(&updated).map_err(|_| invalid("Invalid registration"))?)?;
+    }
+    Ok(count)
 }
 fn safe_name(s: &str) -> bool {
     !s.is_empty()
@@ -415,7 +450,17 @@ fn publish(src: &Path, root: &Path) -> io::Result<usize> {
     let tmp = temp.path();
     let n = stage(src, tmp, mods)?;
     let mut paths = Vec::new();
-    if let Some(labels) = json(&tmp.join(REPORT))?.get("vehicle_labels") {
+    let report = json(&tmp.join(REPORT))?;
+    if report.get("popup_script_sha256").is_some() {
+        let scripts = mods.parent().ok_or_else(|| invalid("Missing VISE folder"))?.join("scripts");
+        mkdir(&scripts)?;
+        let dest = scripts.join(popups::SCRIPT);
+        if dest.try_exists()? {
+            return Err(invalid("A pop-up headlight script already exists in VISE."));
+        }
+        paths.push((tmp.join(popups::SCRIPT), dest));
+    }
+    if let Some(labels) = report.get("vehicle_labels") {
         let labels = serde_json::from_value(labels.clone()).map_err(|_| invalid("Invalid vehicle labels"))?;
         let text = vehicle_labels::script(&labels).map_err(invalid)?;
         let scripts = mods.parent().ok_or_else(|| invalid("Missing VISE folder"))?.join("scripts");
@@ -576,6 +621,47 @@ mod tests {
         assert_eq!(publish(&src, &root).unwrap_err().to_string(), vehicle_limit::warning());
         assert!(!root.parent().unwrap().join("rvr_generated").exists());
         assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn imports_popup_packages_but_generates_the_controller_locally() {
+        check_popup_package("fixed", false);
+        check_popup_package("open", true);
+        check_popup_package("convertible", true);
+    }
+
+    fn check_popup_package(roof: &str, door: bool) {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("source");
+        let runner = temp.path().join("runner");
+        let root = runner.join("mods/stream/vehicles");
+        let name = "example_gta5";
+        let model = src.join("stream/vehicles").join(name);
+        fs::create_dir(&runner).unwrap();
+        fs::create_dir_all(model.join("addon")).unwrap();
+        fs::create_dir_all(src.join("stream/rvr_generated")).unwrap();
+        fs::write(src.join(MASTER), b"demo").unwrap();
+        let sum: String = hash(&src.join(MASTER)).unwrap().iter().map(|b| format!("{b:02x}")).collect();
+        fs::write(src.join(REPORT), serde_json::json!({
+            "addons":[name], "sha256":sum, "popup_script_sha256":"old"
+        }).to_string()).unwrap();
+        let mode = if door { "door_dside_r" } else { "true" };
+        let clip = !door || roof == "convertible";
+        let mut ini = format!("[package]\nname={name}\nconverter=rageconv\ntitle_build=1.0.2.1\nroof = {roof}\npopup_headlights = {mode}\n[files]\n");
+        for file in [format!("{name}.zft"), format!("{name}_hi.zft"), format!("{name}_mid.zft"),
+                     format!("{name}_vehicleinfostr.zmt"), format!("va_{name}.zcd")] {
+            if !clip && file.ends_with(".zcd") { continue; }
+            fs::write(model.join("addon").join(&file), b"demo").unwrap();
+            ini.push_str(&format!("{file}={sum}\n"));
+        }
+        fs::write(model.join("rvr-package.ini"), ini).unwrap();
+        fs::write(src.join(popups::SCRIPT), "foreign").unwrap();
+        assert_eq!(publish(&src, &root).unwrap(), 1);
+        assert_eq!(root.join(name).join(format!("addon/va_{name}.zcd")).is_file(), clip);
+        let script = runner.join("scripts").join(popups::SCRIPT);
+        assert_eq!(fs::read_to_string(&script).unwrap(), popups::controller(&[(name, door)]).unwrap());
+        let info = json(&runner.join("mods").join(REPORT)).unwrap();
+        check(&script, &info["popup_script_sha256"]).unwrap();
     }
 
     #[test]

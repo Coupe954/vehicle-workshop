@@ -71,9 +71,9 @@ fn verified(path: &Path, name: &str, layouts: &BTreeMap<String, Layout>) -> Resu
     if path.join(GROUND).is_file() {
         expected.push(format!("{name}_handlinginfo.zmt"));
     }
-    if convertible {
+    if convertible || popups::enabled(&raw) {
         if !layouts[&t].group.starts_with("cars_") {
-            return Err("Convertible roof requires a car".into());
+            return Err("Vehicle animation requires a car".into());
         }
         expected.push(format!("va_{name}.zcd"));
     }
@@ -198,6 +198,7 @@ fn generate(
     let mut private_families = Vec::new();
     let mut aircraft = false;
     let mut rhd = std::collections::BTreeSet::new();
+    let mut popup_models = Vec::new();
     let mut report =
         json!({"templates":models,"records":{},"addons":models.keys().collect::<Vec<_>>()});
     let mut labels = vehicle_labels::Labels::new();
@@ -294,10 +295,24 @@ fn generate(
         if car {
             let fixed = option("roof", "fixed");
             let convertible = has_convertible_roof(&ini);
+            let popup = popups::enabled(&ini);
+            if popup && (!(fixed || option("roof", "open")) || convertible) {
+                return Err("Pop-up headlights need an unused roof controller".into());
+            }
             d.set_car_flags(n, fixed || convertible)?;
-            if convertible {
+            if convertible || popup {
                 let dictionary = format!("va_{n}");
                 d.set_convertible(n, &dictionary)?;
+            }
+            let door = popups::door(&ini);
+            if popup && door {
+                return Err("Conflicting headlight controllers".into());
+            }
+            if popup || door {
+                report["records"][n]["popup_headlights"] = json!(true);
+                popup_models.push((n.as_str(), door));
+            }
+            if convertible {
                 report["records"][n]["roof"] = json!("convertible");
             } else if fixed {
                 report["records"][n]["roof"] = json!("fixed");
@@ -310,6 +325,11 @@ fn generate(
         if !lamps.positions.is_empty() {
             report["records"][n]["lamp_positions"] = json!(lamps.positions);
         }
+    }
+    if !popup_models.is_empty() {
+        let script = popups::controller(&popup_models)?;
+        report["popup_script_sha256"] = json!(digest(script.as_bytes()));
+        fs::write(stage.join(popups::SCRIPT), script)?;
     }
     if aircraft || !rhd.is_empty() {
         let streams = transport::overlays(vi, aircraft, &rhd)?;
@@ -577,6 +597,28 @@ fn stage_plate(src: &Path, temp: &Path, plate: Option<&plate::Plate>, moves: &mu
 
 // Include the script in the same rollback as the vehicle registration.
 // Refuse to overwrite a foreign script even if it has the same filename.
+fn stage_popups(mods: &Path, stage: &Path, before: &Value, moves: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
+    let next = stage.join(popups::SCRIPT);
+    let previous = before.get("popup_script_sha256");
+    if previous.is_none() && !next.exists() {
+        return Ok(());
+    }
+    let scripts = mods.parent().ok_or("Missing VISE folder")?.join("scripts");
+    dir(&scripts)?;
+    let live = scripts.join(popups::SCRIPT);
+    if live.try_exists()? {
+        plain(&live)?;
+        if previous.and_then(Value::as_str) != Some(digest(&fs::read(&live)?).as_str()) {
+            return Err("Pop-up headlight script changed outside Workshop".into());
+        }
+        moves.push((live.clone(), stage.join("previous-popups")));
+    }
+    if next.exists() {
+        moves.push((next, live));
+    }
+    Ok(())
+}
+
 fn stage_labels(mods: &Path, stage: &Path, before: &Value, moves: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
     let next = stage.join(vehicle_labels::SCRIPT);
     let previous = before.get("vehicle_labels");
@@ -1015,6 +1057,7 @@ pub fn change(
     }
     native_audio::stage(mods, stage, &before.1, &mut moves)?;
     stage_labels(mods, stage, &before.1, &mut moves)?;
+    stage_popups(mods, stage, &before.1, &mut moves)?;
     for file in [MASTER, REPORT] {
         if !before.1.is_null() {
             moves.push((generated.join(file), stage.join(format!("old-{file}"))))
@@ -1029,6 +1072,32 @@ pub fn change(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn popups_publish_and_retire_only_owned_scripts() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mods = temp.path().join("mods");
+        let stage = temp.path().join("stage");
+        let live = temp.path().join("scripts").join(popups::SCRIPT);
+        fs::create_dir(&mods)?;
+        fs::create_dir(&stage)?;
+        fs::write(stage.join(popups::SCRIPT), popups::SOURCE)?;
+        let mut moves = Vec::new();
+        stage_popups(&mods, &stage, &Value::Null, &mut moves)?;
+        publish(&moves)?;
+        assert_eq!(fs::read_to_string(&live)?, popups::SOURCE);
+        let report = json!({"popup_script_sha256": digest(popups::SOURCE.as_bytes())});
+        moves.clear();
+        assert!(stage_popups(&mods, &stage, &Value::Null, &mut moves).is_ok());
+        assert!(moves.is_empty());
+        fs::write(&live, "custom")?;
+        assert!(stage_popups(&mods, &stage, &report, &mut moves).is_err());
+        assert!(moves.is_empty());
+        fs::write(&live, popups::SOURCE)?;
+        stage_popups(&mods, &stage, &report, &mut moves)?;
+        publish(&moves)?;
+        assert!(!live.exists());
+        Ok(())
+    }
     #[test]
     fn roof_dictionary_must_match_the_streamed_name() {
         let mut header = [0u8; 124];

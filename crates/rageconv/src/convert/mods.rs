@@ -113,7 +113,7 @@ fn collect_hidden_bones(bones: &[Bone], turn_off_names: &BTreeSet<String>) -> BT
     hidden
 }
 
-fn dominant_bones(g: &Geometry) -> Option<Vec<i64>> {
+pub(super) fn dominant_bones(g: &Geometry) -> Option<Vec<i64>> {
     let v = &g.vertices;
     let (bi, bw) = (v.blend_indices.as_ref()?, v.blend_weights.as_ref()?);
     let n = v.count();
@@ -137,6 +137,116 @@ fn dominant_bones(g: &Geometry) -> Option<Vec<i64>> {
         out.push(if best_w > 0 { id } else { -1 });
     }
     Some(out)
+}
+
+/// The stock cover, bowl, bulb and glass are rigidly weighted to one part
+/// on *both* sides. Split only those vertices, including mixed body batches.
+pub(super) fn split_pods(
+    frag: &mut Fragment,
+    plan: &super::popup::Pods,
+    high: Option<&crate::skeleton::derive::HighBeams>,
+) -> Result<(), String> {
+    let d = &mut frag.drawable;
+    let Some(skel) = &d.skeleton else { return Ok(()) };
+    let Some(stock) = skel.bones.iter().position(|b| b.name.eq_ignore_ascii_case(&plan.bone)) else { return Ok(()) };
+    let targets = ["vw_pod_l", "vw_pod_r"];
+    if skel.bones[stock].parent != 0 || skel.bones.iter().any(|b| targets.contains(&b.name.as_str())) {
+        return Ok(());
+    }
+    let mut sides = [0; 2];
+    for g in d.lods.iter().flatten().flat_map(|l| &l.models).flat_map(|m| &m.geometries) {
+        let Some(ids) = dominant_bones(g) else { continue };
+        for (i, _) in ids.iter().enumerate().filter(|(_, id)| **id == stock as i64) {
+            let [x, y, z] = [0, 1, 2].map(|k| g.vertices.positions.get_f64(3*i+k));
+            let beam = plan.beams[usize::from(x > 0.)];
+            let offset = std::array::from_fn(|k| [x,y,z][k] - beam[k] as f64);
+            if x.abs() < 0.05 || crate::skeleton::la::norm3(offset) > 0.75 {
+                return Ok(());
+            }
+            sides[usize::from(x > 0.)] += 1;
+        }
+    }
+    if sides.contains(&0) { return Ok(()) }
+    let mut pods = [0; 2];
+    for (side, name) in targets.into_iter().enumerate() {
+        let x = plan.hinges[side].origin[0];
+        let joint = super::signals::add_joint(d, name, 0, &[plan.hinges[side].origin])?
+            .ok_or("Missing headlight pod parent")?;
+        pods[side] = joint;
+        for g in d.lods.iter_mut().flatten().flat_map(|l| &mut l.models).flat_map(|m| &mut m.geometries) {
+            if !g.bone_palette.as_ref().is_some_and(|p| p.contains(&(stock as i64))) { continue }
+            let Some(ids) = dominant_bones(g) else { continue };
+            let mask: Vec<_> = (0..g.indices.size()/3).map(|t| (0..3).all(|k| {
+                let i = g.indices.get_int(3*t+k) as usize;
+                ids.get(i) == Some(&(stock as i64)) && g.vertices.positions.get_f64(3*i) * x as f64 > 0.
+            })).collect();
+            let count = mask.iter().filter(|v| **v).count();
+            if count > 0 && super::lamps::attach(g, &mask, joint) != count {
+                return Err(format!("Could not bind {name} to all its faces"));
+            }
+        }
+    }
+    light_pods(d, pods, plan, high)
+}
+
+/// Reflectors may share a material with trim elsewhere on the car. Only the bowls
+/// inside the pods borrow the fixed beam joints' lights as the covers rotate.
+fn light_pods(
+    d: &mut crate::ir::Drawable,
+    pods: [usize; 2],
+    plan: &super::popup::Pods,
+    high: Option<&crate::skeleton::derive::HighBeams>,
+) -> Result<(), String> {
+    use crate::gta6::lamp_lenses::{_subset, tris};
+    let chrome = match &plan.reflectors {
+        super::popup::Reflectors::Chrome(id) => *id,
+        super::popup::Reflectors::Custom(treatment) => return treatment.apply(d, pods, &plan.hinges),
+    };
+    for (side, suffix) in ["l", "r"].into_iter().enumerate() {
+        let pod = pods[side];
+        let low = plan.beams[side];
+        let inner_beam = high.map(|pair| pair.points[side]).filter(|p| p[0].abs() + 0.04 < low[0].abs());
+        let split = inner_beam.map_or(0., |p| (p[0].abs() + low[0].abs()) * 0.5);
+        for inner in [false, true] {
+            if inner && inner_beam.is_none() { continue }
+            let beam = if inner { format!("headlight_hi_{suffix}") } else { format!("headlight_{suffix}") };
+            if !d.skeleton.as_ref().unwrap().bones.iter().any(|b| b.name == beam) {
+                let Some(pair) = high.filter(|_| inner) else { continue };
+                super::signals::add_joint(d, &beam, 0, &[pair.points[side]])?;
+            }
+            let spare = format!("{beam}{}_pod", super::lamps::SPARE);
+            let centre = plan.hinges[side].origin;
+            let joint = super::signals::add_joint(d, &spare, pod, &[centre])?
+                .ok_or("Missing reflector parent")?;
+            for m in d.lods.iter_mut().flatten().flat_map(|l| &mut l.models) {
+                let mut lights = Vec::new();
+                for g in m.geometries.iter_mut().filter(|g| g.shader_index == chrome) {
+                    let Some(ids) = dominant_bones(g) else { continue };
+                    let mask: Vec<_> = tris(&g.indices).into_iter().map(|face| face.iter().all(|&i| {
+                        ids[i] == pod as i64 && (g.vertices.positions.get_f64(3 * i).abs() < split as f64) == inner
+                    })).collect();
+                    let count = mask.iter().filter(|&&v| v).count();
+                    if count == 0 { continue }
+                    let mut lamp = _subset(g, &mask);
+                    lamp.shader_index = super::glowing::lamp_shader(&mut d.shaders, g.shader_index);
+                    let n = lamp.vertices.count();
+                    let white = [255, 255, 255, side as u8 + 1].repeat(n);
+                    lamp.vertices.colors = vec![Some(NdArray::from_u8(vec![n, 4], &white))];
+                    if super::lamps::attach(&mut lamp, &vec![true; count], joint) != count {
+                        return Err(format!("Could not bind {spare}"));
+                    }
+                    if count == mask.len() {
+                        *g = lamp;
+                    } else {
+                        *g = _subset(g, &mask.iter().map(|v| !v).collect::<Vec<_>>());
+                        lights.push(lamp);
+                    }
+                }
+                m.geometries.extend(lights);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn filter_hidden_triangles(mut g: Geometry, hidden: &BTreeSet<i64>) -> Option<Geometry> {
@@ -675,6 +785,85 @@ fn bind_mod_front_lamps(frag: &mut Fragment) {
 mod tests {
     use super::*;
     use crate::ir::{Geometry, Lod, Skeleton};
+
+    fn plan() -> crate::convert::popup::Pods {
+        use crate::convert::popup::{Hinge,Pods};
+        Pods {bone:"misc_a".into(), hinges:[-0.35,0.35].map(|x|Hinge {
+            origin:[x,2.,0.1],axis:[1.,0.,0.],pivot:[x,1.9,0.2],radians:0.7,slide:0.,
+        }),reflectors:crate::convert::popup::Reflectors::Chrome(1),beams:[[-0.45,2.,0.2],[0.45,2.,0.2]]}
+    }
+
+    fn corvette_fixture() -> Fragment {
+        let bone = |name: &str, parent| Bone {
+            name: name.into(), parent,
+            rotation: NdArray::from_f32(vec![4], &[0., 0., 0., 1.]),
+            translation: NdArray::from_f32(vec![3], &[0.; 3]),
+            scale: NdArray::from_f32(vec![3], &[1.; 3]),
+            ..Default::default()
+        };
+        let mut frag = Fragment::default();
+        frag.drawable.skeleton = Some(Skeleton {
+            bones: vec![bone("chassis", -1), bone("misc_a", 0)],
+            ..Default::default()
+        });
+        let mut geo = Geometry::default();
+        geo.bone_palette = Some(vec![0, 1]);
+        geo.vertices.positions = NdArray::from_f32(vec![9, 3], &[
+            -0.45, 2., 0.1, -0.4, 2., 0.1, -0.45, 2., 0.2,
+             0.25, 2., 0.1,  0.3, 2., 0.1,  0.25, 2., 0.2,
+             0.3, 2., 0.1,  0.4, 2., 0.1,  0.3, 2., 0.2,
+        ]);
+        let mut ids = [0; 36];
+        ids[..24].fill(1);
+        geo.vertices.blend_indices = Some(NdArray::from_u8(vec![9,4], &ids));
+        geo.vertices.blend_weights = Some(NdArray::from_u8(vec![9,4], &[255,0,0,0].repeat(9)));
+        geo.indices = NdArray::from_u16(vec![3,3], &[0,1,2,3,4,5,6,7,8]);
+        frag.drawable.lods.push(Some(Lod {
+            models: vec![Model { geometries: vec![geo], skinned: true, ..Default::default() }],
+            ..Default::default()
+        }));
+        frag
+    }
+
+    #[test]
+    fn corvette_splits_the_pods_without_moving_other_faces() {
+        let mut frag = corvette_fixture();
+        split_pods(&mut frag, &plan(), None).unwrap();
+        let g = &frag.drawable.lods[0].as_ref().unwrap().models[0].geometries[0];
+        assert_eq!(dominant_bones(g).unwrap(), [2,2,2,3,3,3,0,0,0]);
+    }
+
+    #[test]
+    fn corvette_only_lights_the_reflectors_even_with_duplicate_chrome() {
+        let mut frag = corvette_fixture();
+        let mut sampler = crate::value::Dict::new();
+        sampler.set("name", "chrome");
+        let texture = crate::ir::ShaderParam {
+            name: Some("DiffuseSampler".into()), value: Value::Dict(sampler), ..Default::default()
+        };
+        let chrome = Shader { name: Some("vehicle_mesh".into()), params: vec![texture], ..Default::default() };
+        frag.drawable.shaders = vec![chrome.clone(), chrome];
+        frag.drawable.lods[0].as_mut().unwrap().models[0].geometries[0].shader_index = 1;
+        for name in ["headlight_l", "headlight_r"] {
+            super::super::signals::add_joint(&mut frag.drawable, name, 0, &[[0., 2., 0.2]]).unwrap();
+        }
+        let high = crate::skeleton::derive::HighBeams {points:[[-0.25,2.,0.2],[0.25,2.,0.2]],..Default::default()};
+        split_pods(&mut frag, &plan(), Some(&high)).unwrap();
+        let geometries = &frag.drawable.lods[0].as_ref().unwrap().models[0].geometries;
+        assert_eq!(geometries.len(), 3);
+        assert_eq!(geometries[0].shader_index, 1);
+        assert_eq!(dominant_bones(&geometries[0]).unwrap(), [0; 3]);
+        let bones = &frag.drawable.skeleton.as_ref().unwrap().bones;
+        for (g, beam, parent) in [
+            (&geometries[1], "headlight_l_spare_pod", "vw_pod_l"),
+            (&geometries[2], "headlight_hi_r_spare_pod", "vw_pod_r"),
+        ] {
+            assert!(super::super::lamps::is_lamp(&frag.drawable.shaders, g));
+            let joint = &bones[dominant_bones(g).unwrap()[0] as usize];
+            assert_eq!(joint.name, beam);
+            assert_eq!(bones[joint.parent as usize].name, parent);
+        }
+    }
 
     #[test]
     fn hides_target_bone_and_its_descendants() {

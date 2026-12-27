@@ -637,6 +637,35 @@ pub(super) fn catalog_json(source: &Path) -> Result<serde_json::Value> {
     }))
 }
 
+/// Only consider a standalone chassis part that replaces a single hidden
+/// assembly. Neither a tuning category nor a part name proves lamp motion.
+fn replacement(part: &VisibleMod) -> Option<&str> {
+    let [bone] = part.turn_off_bones.as_slice() else { return None };
+    (part.bone == "chassis" && part.linked_models.is_empty()
+        && (bone.starts_with("misc_") || bone == "light_cover")
+        && part.model_name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')))
+        .then_some(bone)
+}
+
+pub(super) fn paired_pods(
+    source: &Path, base: &str, body: &rageconv::ir::Drawable, beams: [[f32; 3]; 2],
+) -> Option<rageconv::convert::popup::Pods> {
+    let kit = load_kit(source, base).ok()??;
+    let rig = body.skeleton.as_ref()?;
+    let mut match_found = None;
+    for part in &kit.visible {
+        let Some(bone) = replacement(part) else { continue };
+        if !rig.bones.iter().any(|b| b.name.eq_ignore_ascii_case(bone) && b.parent == 0) {continue}
+        let path = source.join(format!("{}.yft", part.model_name));
+        install::plain(&path).ok()?;
+        let raised = rageconv::gta5::read_yft(path).ok()?;
+        if let Some(plan) = rageconv::convert::popup::detect(body, &raised.fragment.drawable, bone, beams) {
+            if match_found.replace(plan).is_some() { return None }
+        }
+    }
+    match_found
+}
+
 pub(crate) fn resolve(source: &Path, base: &str, selection: &Selection) -> Result<Vec<ModAttachment>> {
     if selection.is_empty() {
         return Ok(vec![]);
@@ -690,6 +719,23 @@ pub(crate) fn resolve(source: &Path, base: &str, selection: &Selection) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paired_pods_require_one_standalone_replacement() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let src = dir.path();
+        let kit = |bone| format!("<root><Kits><Item><kitName>929_70zr1_modkit</kitName>
+            <visibleMods><Item><modelName>70zr1_pops</modelName>
+            <turnOffBones><Item>{bone}</Item></turnOffBones><type>VMT_BUMPER_F</type>
+            </Item></visibleMods></Item></Kits></root>");
+        fs::write(src.join("carcols.meta"), kit("misc_a"))?;
+        assert!(load_kit(src,"70zr1")?.is_none());
+        fs::write(src.join("70zr1_pops.yft"), b"fixture")?;
+        assert_eq!(replacement(&load_kit(src,"70zr1")?.unwrap().visible[0]),Some("misc_a"));
+        fs::write(src.join("carcols.meta"), kit("bumper_f"))?;
+        assert_eq!(replacement(&load_kit(src,"70zr1")?.unwrap().visible[0]),None);
+        Ok(())
+    }
 
     #[test]
     fn resolves_visible_and_linked_mods_from_carcols_and_carvariations() -> Result<()> {

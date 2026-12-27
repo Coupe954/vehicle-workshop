@@ -189,6 +189,9 @@ pub(super) struct Fit {
     roof: Option<roof::Source>,
     cabin: Option<rageconv::skeleton::derive::CabinLight>,
     front: lights::Positions,
+    pods: Option<rageconv::convert::popup::Pods>,
+    hinge: Option<roof::popup::Shared>,
+    spare_roof: bool,
 }
 
 pub(super) fn select(
@@ -258,7 +261,12 @@ pub(super) fn select(
         } else if has("forks_u") {
             "BIKE"
         } else {
-            return Ok(("banshee".into(), get("handlingId").into(), Fit { source_layout, roof, front: front()?, ..Fit::default() }));
+            let pods = if row.is_none() && roof.is_none()
+                && all(&["wheel_lf","wheel_rf","wheel_lr","wheel_rr","door_dside_f","door_pside_f"])
+                && !names.iter().any(|b| b.starts_with("roof_") || b.starts_with("softtop")) {
+                rageconv::convert::model_customizations::popup_pods(base, &input.fragment.drawable)
+            } else { None };
+            return Ok(("banshee".into(), get("handlingId").into(), Fit { source_layout, roof, front: front()?, pods, ..Fit::default() }));
         };
     }
     let amphib = ty == "AMPHIBIOUS_AUTOMOBILE" && class == 19;
@@ -430,7 +438,23 @@ pub(super) fn select(
         None
     };
     let front = if layouts[&template].group.starts_with("cars_") { front()? } else { Default::default() };
-    Ok((template, id, Fit { plane: kind == PLANE, source_layout, enclosed, roof, cabin, front }))
+    // Some two-door cars with removable roof panels set HAS_NO_ROOF.
+    // Keep their roof flags, but require an entirely unused animation slot.
+    let open = flags("FLAG_HAS_NO_ROOF") && !flags("FLAG_EXTRAS_CONVERTIBLE")
+        && ["animConvRoofDictName","animConvRoofName"].iter().all(|k| get(k).is_empty() || get(k).eq_ignore_ascii_case("null"))
+        && !names.iter().any(|b| b.starts_with("roof_") || b.starts_with("softtop"));
+    let available = (enclosed || open) && roof.is_none() && kind == 0;
+    let hinge = if kind == 0 {
+        roof::popup::shared(&input.fragment.drawable, roof::popup::angle(source, &id))
+    } else { None };
+    let hinge = hinge.filter(|m| available ||
+        (m.name == "light_cover" && rageconv::gta6::popup_door::available(&input.fragment)));
+    let pods = if available && hinge.is_none() {
+        front.get("headlight_l").zip(front.get("headlight_r")).and_then(|(&l, &r)| {
+            mods::paired_pods(source, base, &input.fragment.drawable, [l, r])
+        }).or_else(|| rageconv::convert::model_customizations::popup_pods(base, &input.fragment.drawable))
+    } else { None };
+    Ok((template, id, Fit { plane: kind == PLANE, source_layout, enclosed, roof, cabin, front, pods, hinge, spare_roof: available }))
 }
 /// The file with the car's own identity.
 ///
@@ -486,7 +510,7 @@ pub fn build(
     }
     args.extend(["--name", name, "--levels", "--textures", "embedded", "-o"].map(String::from));
     args.push(tmp.display().to_string());
-    let (t, id, Fit { plane, source_layout, enclosed, roof, cabin, front }) = select(vi, source, base, layouts)?;
+    let (t, id, Fit { plane, source_layout, enclosed, roof, cabin, front, pods, hinge, spare_roof }) = select(vi, source, base, layouts)?;
     let t = resolve_donor(vi, layouts, t, settings.donor.as_deref())?;
     let tune = &settings.values;
     let d = &layouts[&t];
@@ -508,6 +532,20 @@ pub fn build(
     println!("workshop:Converting all three levels");
     let mut options = rageconv::convert::pipeline::parse_convert_args(&args)?;
     options.mods = mods::resolve(source, base, selected_mods)?;
+    options.popup_pods = pods.filter(|plan| car && !options.mods.iter().any(|m|
+        m.turn_off_bones.iter().any(|n| n.eq_ignore_ascii_case(&plan.bone))));
+    // Require the same unoccupied door and transverse hinge in every source file.
+    // The door can coexist with an actual convertible clip.
+    let hinge = hinge.filter(|motion| car && !options.mods.iter().any(|m|
+        m.turn_off_bones.iter().any(|n| n.eq_ignore_ascii_case(&motion.name))));
+    if let Some(motion) = hinge.as_ref().filter(|m| m.name == "light_cover") {
+        if options.sources.iter().all(|file| rageconv::gta5::read_yft(file).is_ok_and(|f|
+            rageconv::gta6::popup_door::available(&f.fragment)
+            && roof::popup::shared(&f.fragment.drawable, Some(motion.degrees))
+                .is_some_and(|m| m.name == motion.name))) {
+            options.popup_door = Some(motion.degrees);
+        }
+    }
     options.livery = mods::resolve_livery(source, selected_mods)?;
     options.livery_paintable = mods::resolve_livery_paintable(selected_mods);
     options.livery_bg = mods::resolve_livery_bg(selected_mods);
@@ -591,6 +629,7 @@ pub fn build(
     let mut review = std::collections::BTreeSet::new();
     let mut flagged = 0;
     let mut roof_channels = Vec::new();
+    let mut popup = false;
     for s in ["", "_hi", "_mid"] {
         let stem = format!("{name}{s}");
         let stored = fs::read(tmp.join(format!("{stem}.#ft")))?;
@@ -613,6 +652,34 @@ pub fn build(
                         fs::write(folder.join("rvr-roof.txt"), warning)?;
                     }
                 }
+            } else if let Some(plan) = options.popup_pods.as_ref().filter(|_| own.iter().any(|j| j.0 == "vw_pod_l")) {
+                let dict = format!("va_{name}");
+                let clip = roof::popup::paired(plan, &dict, &own, &body, table)?;
+                write(format!("{dict}.zcd"), clip.bytes)?;
+                roof_channels = clip.channels;
+                popup = true;
+                println!("workshop:Converted paired pop-up headlights for {name}");
+            } else if let Some(motion) = hinge.as_ref().filter(|_| spare_roof && options.popup_door.is_none()) {
+                let angle = motion.degrees;
+                let dict = format!("va_{name}");
+                match roof::popup::convert(&dict, motion, &own, &body, table) {
+                    Ok(clip) => {
+                        write(format!("{dict}.zcd"), clip.bytes)?;
+                        roof_channels = clip.channels;
+                        popup = true;
+                        println!("workshop:Converted {angle:.2} degree pop-up headlights on {} for {name}", motion.name);
+                    }
+                    Err(err) => println!("workshop:Skipped pop-up headlights for {name}: {err}"),
+                }
+            }
+        }
+        if let Some(angle) = options.popup_door {
+            let pivot = own.iter().position(|j| j.0 == "door_dside_r").ok_or("Missing lamp pivot")?;
+            if !["headlight_l", "headlight_r"].iter().all(|k| own.iter().any(|j| j.0 == *k && j.2 == pivot)) {
+                return Err(format!("Detached pop-up headlights in {stem}").into());
+            }
+            if s.is_empty() {
+                println!("workshop:Converted {angle:.2} degree pop-up headlights on the rear-left door for {name}");
             }
         }
         if rig.get_or_insert_with(|| own.clone()) != &own {
@@ -656,6 +723,9 @@ pub fn build(
             }
             if !report["lamp_strips"].is_null() {
                 lamps.strips = lights::resolve_strips(serde_json::from_value(report["lamp_strips"].clone())?, &lamps.positions);
+            }
+            if let Some(plan) = options.popup_pods.as_ref().filter(|_| popup) {
+                rageconv::convert::model_customizations::lamp_samples(plan, &mut lamps.positions, &mut lamps.strips);
             }
             // Custom wheels replace this fit when they are linked. Cars without a usable rim keep it.
             if car {
@@ -740,10 +810,16 @@ pub fn build(
     if options.aircraft_entries.is_some_and(|p| p.pilot_right) {
         ini.push_str("aircraft_entries = right_left\n");
     }
-    if !roof_channels.is_empty() {
+    if popup {
+        ini.push_str(if enclosed { "roof = fixed\n" } else { "roof = open\n" });
+        ini.push_str("popup_headlights = true\n");
+    } else if !roof_channels.is_empty() {
         ini.push_str("roof = convertible\n");
     } else if enclosed {
         ini.push_str("roof = fixed\n");
+    }
+    if options.popup_door.is_some() {
+        ini.push_str("popup_headlights = door_dside_r\n");
     }
     if handling == "private" {
         ini.push_str("family_handling = private\n");

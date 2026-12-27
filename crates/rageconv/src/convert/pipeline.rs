@@ -393,6 +393,8 @@ pub fn py_str(v: &Value) -> String {
 /// Parsed `convert` arguments (rageconv/cli.py `convert` subcommand).
 #[derive(Clone, Debug, Default)]
 pub struct ConvertArgs {
+    pub popup_door: Option<f32>,
+    pub popup_pods: Option<super::popup::Pods>,
     pub paint: crate::paint_choice::PaintChoice,
     pub aircraft_entries: Option<crate::convert::entry::AircraftEntries>,
     pub plate: Option<crate::ir::Texture>,
@@ -598,6 +600,8 @@ pub struct ConversionResult {
 /// Options of `convert` (Python keyword arguments).
 #[derive(Clone, Debug)]
 pub struct ConvertOptions {
+    pub popup_door: Option<f32>,
+    pub popup_pods: Option<super::popup::Pods>,
     pub paint: crate::paint_choice::PaintChoice,
     pub plate_mounts: super::plates::Mounts,
     pub aircraft_entries: Option<crate::convert::entry::AircraftEntries>,
@@ -652,6 +656,8 @@ impl Default for ConvertOptions {
             plate: None,
             plate_mounts: Default::default(),
             high_beams: None,
+            popup_door: None,
+            popup_pods: None,
             beams: Default::default(),
             aircraft_entries: None,
             validate: true,
@@ -753,6 +759,12 @@ fn prepare_body(mut g5: crate::gta5::Gta5Fragment, yft: &str, o: &ConvertOptions
     let parted = crate::convert::lamp_glass::part_lamps_from_glass(&mut g5.fragment);
     if parted > 0 {
         report.add("approximation", "lights", format!("Moved {parted} lamp triangles off the glass they lie on"));
+    }
+    if let Some(pods) = &o.popup_pods {
+        super::mods::split_pods(&mut g5.fragment, pods, o.high_beams.as_ref())?;
+    }
+    if let Some(degrees) = o.popup_door {
+        crate::gta6::popup_door::convert(&mut g5.fragment, degrees)?;
     }
     Ok(g5)
 }
@@ -1780,6 +1792,8 @@ pub fn convert_command(a: &ConvertArgs) -> Result<i32, String> {
 
 pub fn convert_with_movers(a: &ConvertArgs, window_movers: Vec<crate::gta6::window_collision::WindowMover>) -> Result<i32, String> {
     let base = ConvertOptions {
+        popup_door: a.popup_door,
+        popup_pods: a.popup_pods.clone(),
         group_draw_buckets: a.group_draw_buckets,
         recover_physics: a.recover_physics,
         door_hinges: a.door_hinges,

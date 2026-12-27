@@ -343,6 +343,12 @@ fn targets<'a>(lamps: &'a [Lamp], plan: Plan, zones: &Zones, bones: &[Bone]) -> 
     } else {
         modules.extend(strips);
     }
+    // A fixed bumper indicator can share the low beam's lamp number.
+    // Moving its mesh to a retractable headlight lifts it out of the bumper.
+    if let Some(cover) = bones.iter().position(|b| b.name.eq_ignore_ascii_case("light_cover")) {
+        let moving = LOW_BEAM.map(|name| bones.iter().any(|b| b.name.eq_ignore_ascii_case(name) && b.parent == cover as i64));
+        modules.retain(|l| !moving[l.side()] || !bones[l.bone].name.eq_ignore_ascii_case(FRONT[l.side()]));
+    }
     let extra = front.iter().copied().filter(|l| EXTRA_LIGHTS.contains(&l.number)).collect();
     match plan.beams {
         Beams::None => {}
@@ -793,6 +799,27 @@ pub(super) mod tests {
         // A car with another daytime light needs something for its low beam.
         let moved = [("drlight_lf", 2), ("headlight_l", 2)];
         check(&[day, in_headlight(0.02)], &moved, &[("drlight_lf", 0), ("headlight_l", 1)]);
+    }
+
+    #[test]
+    fn bumper_lens_stays_fixed_when_it_shares_the_popup_lamp_number() {
+        let parts = [
+            (HEADLIGHT, 1, [-0.65, 2., 0.4], 0.1, 0.1),
+            (SIGNAL, 1, [-0.65, 2.2, 0.1], 0.1, 0.1),
+        ];
+        let mut frag = car(&parts);
+        let bones = &mut frag.drawable.skeleton.as_mut().unwrap().bones;
+        let mut cover = bones[CHASSIS as usize].clone();
+        cover.name = "light_cover".into();
+        cover.parent = CHASSIS;
+        bones[HEADLIGHT as usize].parent = bones.len() as i64;
+        bones.push(cover);
+        place_signals(&mut frag, Beams::LowAndHigh).unwrap();
+        assert_eq!(lamps_of(&frag), [("headlight_l".into(), 1), ("indicator_lf".into(), 1)]);
+
+        let mut fixed = car(&parts);
+        place_signals(&mut fixed, Beams::LowAndHigh).unwrap();
+        assert!(lamps_of(&fixed).iter().all(|(name, _)| name == "headlight_l"));
     }
 
     #[test]

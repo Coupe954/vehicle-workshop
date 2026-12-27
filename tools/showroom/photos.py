@@ -12,6 +12,7 @@ import tempfile
 import time
 import compare
 import fleet
+import popup
 import scenery
 from datetime import datetime
 
@@ -63,7 +64,7 @@ def select_shots(parser, options):
     return shots
 
 
-def stage(model, installed):
+def stage(model, installed, *, popup_demo=False):
     # Workshop supports reinstalling a parked package with no source import.
     # Use only a private empty library so the converter never writes to Workshop.
     mods = RUNNER / "mods"
@@ -73,7 +74,7 @@ def stage(model, installed):
     source = Path(installed) / model
     converter = ROOT / "target/release/rageconv.exe"
     refs = Path(os.environ["LOCALAPPDATA"]) / "local.rageconv.workshop/references/1.0.2.1"
-    if not (source / "rvr-package.ini").is_file():
+    if not popup_demo and not (source / "rvr-package.ini").is_file():
         raise ValueError(f"Install {model} in Workshop first. Expected {source}")
     if not converter.is_file() or not refs.is_dir():
         raise ValueError("Build rageconv --release and install a car using Workshop first.")
@@ -93,6 +94,20 @@ def stage(model, installed):
         raise ValueError("Unexpected vehicles in photo runner.")
     # Refresh even when the name is unchanged, so a rebuild is visible next run.
     with tempfile.TemporaryDirectory(dir=PROFILE) as tmp:
+        if popup_demo and not popup.enabled(source):
+            # Older packages predate the clip. Run the real converter
+            # on a private import, leaving the Workshop library and cache alone.
+            imports = Path(tmp) / "imports"
+            base = model.removesuffix("_gta5")
+            original = refs.parents[1] / "imports" / base
+            if not original.is_dir():
+                raise ValueError(f"Import {base} or install a package with pop-up headlights.")
+            shutil.copytree(original, imports / base)
+            subprocess.run([converter, "workshop", vehicles, imports, model, "prepare", refs],
+                           check=True, cwd=ROOT)
+            source = Path(tmp) / "prepared" / model / "rust-ready"
+            if not popup.enabled(source, model):
+                raise ValueError("The converter found no supported pop-up headlight actuator.")
         incoming = Path(tmp) / "incoming"
         shutil.copytree(source, incoming)
         if active:
@@ -230,7 +245,7 @@ def capture_both(model, camera, *, mural=None, shots=None):
 
 
 def capture(model, camera, *, kind="car", batch_dir=None, run_dir=None, slot=1, keep=True,
-            night=False, both=False, mural=None, shots=None, roof_demo=False):
+            night=False, both=False, mural=None, shots=None, roof_demo=False, popup_demo=False):
     client = DevBridgeClient("http://127.0.0.1:" + str(int(os.environ["VISE_DEV_BRIDGE_PORT"])),
                              token=os.environ["VISE_DEV_BRIDGE_TOKEN"], timeout=12)
     script = (HERE / "photo.luau").read_text(encoding="utf-8")
@@ -241,6 +256,11 @@ def capture(model, camera, *, kind="car", batch_dir=None, run_dir=None, slot=1, 
     opened = False
     pitch = 0.105 if kind == "aircraft" else 0.045
     runner = fleet.RUNNER if batch_dir else RUNNER
+    package = runner / "mods/stream/vehicles" / model
+    popups = popup.enabled(package)
+    door_popup = popup.door(package)
+    if popup_demo and not popups:
+        raise ValueError(f"{model} was not converted with pop-up headlights.")
     message = scenery.sign_message(scenery.legend(runner / "mods/stream/vehicles" / model))
     board_id = ""
 
@@ -252,6 +272,8 @@ def capture(model, camera, *, kind="car", batch_dir=None, run_dir=None, slot=1, 
                 f'local mural, wide = {str(bool(mural)).lower()}, {str(wide).lower()}\n'
                 f'local boardID, message = "{board_id}", {json.dumps(message)}\n'
                 f'local night, fleet = {str(night).lower()}, {str(bool(batch_dir)).lower()}\n'
+                f'local doorPopup = {str(door_popup).lower()}\n'
+                f'local popups, popupDemo = {str(popups).lower()}, {str(popup_demo).lower()}\n'
                 f'local interior, openDoors = {str(interior).lower()}, {str(opened).lower()}\n'
                 f'local lateral = {shift}\n'
                 f'local kind, expected, pitch, slot = "{kind}", "{handle}", {camera_pitch}, {slot}\n'
@@ -277,9 +299,11 @@ def capture(model, camera, *, kind="car", batch_dir=None, run_dir=None, slot=1, 
         time.sleep(0.12)
         run("camera", *pose)
         wait("check", *pose)
-        if night and kind != "aircraft":
+        if night and kind != "aircraft" and not popup_demo:
             time.sleep(0.25)
             run("illuminate")
+            if popups:
+                wait("popup-up", timeout=3)
 
     def frame():
         for attempt in range(6):
@@ -342,10 +366,13 @@ def capture(model, camera, *, kind="car", batch_dir=None, run_dir=None, slot=1, 
             dest = batch_dir / model
         else:
             dest = photo_root(night) / model / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-        if roof_demo:
-            import roof_demo as demo
+        if roof_demo or popup_demo:
             dest.mkdir(parents=True, exist_ok=False)
-            demo.capture(dest, pose_vehicle, frame, run)
+            if popup_demo:
+                popup.capture(dest, pose_vehicle, frame, run, model=model)
+            else:
+                import roof_demo as demo
+                demo.capture(dest, pose_vehicle, frame, run)
             finished = True
             print(f"Saved {dest}", flush=True)
             return dest
@@ -482,6 +509,7 @@ def main(argv=None):
     parser.add_argument("arg", help="Installed vehicle folder or game camera handle")
     parser.add_argument("--mural", choices=scenery.MURALS)
     parser.add_argument("--roof-demo", action="store_true")
+    parser.add_argument("--popup-demo", action="store_true")
     parser.add_argument("--shots", help="Comma-separated camera names or lights, taillights, headlights")
     parser.add_argument("--before", type=Path, help="Saved Bay 01 run to compare with the new captures")
     parser.add_argument("--before-label")
@@ -492,6 +520,8 @@ def main(argv=None):
     lighting.add_argument("--both", action="store_true", help="Day and midnight (default for the fleet)")
     options = parser.parse_args(argv)
     action, model, arg = options.action, options.model, options.arg
+    if options.popup_demo and (not fleet.PACKAGE.fullmatch(model) or not options.night or options.before or options.mural or options.shots):
+        parser.error("The pop-up demo requires one car at night with its own camera.")
     if options.roof_demo and (model != "c8c_gta5" or options.before or options.both or options.mural):
         parser.error("The roof demo requires one C8 and one lighting period.")
     shots = select_shots(parser, options)
@@ -524,7 +554,7 @@ def main(argv=None):
     if action == "stage":
         if options.roof_demo and not (Path(arg) / model / "addon" / f"va_{model}.zcd").is_file():
             raise ValueError("Install the C8 with its roof animation in Workshop first.")
-        stage(model, arg)
+        stage(model, arg, popup_demo=options.popup_demo)
     elif action == "scenery":
         refresh_scenery(arg, RUNNER, options.mural)
     elif action == "capture":
@@ -532,7 +562,7 @@ def main(argv=None):
             directory = capture_both(model, int(arg), mural=options.mural, shots=shots)
         else:
             directory = capture(model, int(arg), night=options.night, mural=options.mural, shots=shots,
-                                roof_demo=options.roof_demo)
+                                roof_demo=options.roof_demo, popup_demo=options.popup_demo)
         if options.before:
             compare.build(options.before, directory, directory / "review", **labels)
     else:

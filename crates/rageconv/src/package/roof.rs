@@ -6,6 +6,7 @@ use rageconv::ir::Bone;
 mod names;
 mod ycd;
 mod zcd;
+pub(super) mod popup;
 
 pub(super) struct Source {
     file: PathBuf,

@@ -79,6 +79,21 @@ If a car's own wheels look wrong, you can keep the donor's wheels for that car. 
 
 Then rebuild the car. Remove the file and rebuild to go back to its own wheels. Deleting the import also deletes this choice.
 
+### Pop-up headlights
+
+Rebuild from the original import if you installed the car before pop-up support. Keep **vise-luau** enabled. While you drive, low or high beams raise the headlights and switching both off retracts them. Workshop manages one controller for the supported cars.
+
+Workshop detects pop-up headlights from the source rig and geometry. A shared lamp hinge can use a free rear-left door controller on a two-door car, leaving the convertible top independent. Workshop checks all source levels for an unused door and compatible physics before assigning it. On cars that use this method, a menu that opens all doors can also lift the lamps.
+
+For paired hinges, occupied rear-door slots, or incompatible physics, Workshop uses a spare convertible controller when available. An existing convertible animation always takes priority.
+
+- For a shared `light_cover` pivot, Workshop reads the matching handling entry's `fPopUpLightRotation` or a single-axis joint limit. Both headlamps must be attached to the hinge.
+- Some authors repurpose a rear door or `scoop` joint. Workshop checks for a centered hinge at the nose, both headlights attached to it, and a positive pitch limit in the YFT.
+- Some kits replace the closed lamp assemblies with an open version. Workshop compares both sides of the two meshes, checks the lenses and reflectors, and fits each hinge separately. Leave the stock covers selected to animate them. Selecting the raised part explicitly keeps that part in place.
+- The Ruiner has a dedicated conversion for models with raised auxiliary lights under matching painted covers and separate headlights in the bumper. Workshop estimates the closing motion from the edges of the hood and bumper. The bumper lights stay in place.
+
+If the source doesn't establish a supported motion, Workshop leaves the lights static. Rebuild the car after updating Workshop to apply detection.
+
 ## Tune a car
 
 Open **All Vehicles**, select an imported car and choose **Tune car** next to **Overview**. You can tune a car before its first install or change one you’ve already installed. Workshop needs the original import to rebuild the car.

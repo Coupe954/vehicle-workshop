@@ -6,6 +6,8 @@ mod identity;
 mod identifier;
 #[path = "../../../../shared/vehicle_labels.rs"]
 mod vehicle_labels;
+#[path = "../../../../shared/popups.rs"]
+mod popups;
 mod install;
 pub(crate) mod mods;
 mod native_audio;
