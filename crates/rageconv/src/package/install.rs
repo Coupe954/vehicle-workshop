@@ -199,6 +199,7 @@ fn generate(
     let mut aircraft = false;
     let mut rhd = std::collections::BTreeSet::new();
     let mut popup_models = Vec::new();
+    let mut clean_models = Vec::new();
     let mut report =
         json!({"templates":models,"records":{},"addons":models.keys().collect::<Vec<_>>()});
     let mut labels = vehicle_labels::Labels::new();
@@ -293,6 +294,8 @@ fn generate(
             }
         }
         if car {
+            report["records"][n]["clean_spawn"] = json!(true);
+            clean_models.push(n.as_str());
             let fixed = option("roof", "fixed");
             let convertible = has_convertible_roof(&ini);
             let popup = popups::enabled(&ini);
@@ -325,6 +328,11 @@ fn generate(
         if !lamps.positions.is_empty() {
             report["records"][n]["lamp_positions"] = json!(lamps.positions);
         }
+    }
+    if !clean_models.is_empty() {
+        let script = vehicle_scripts::clean_spawn(&clean_models)?;
+        report[vehicle_scripts::CLEAN_DIGEST] = json!(digest(script.as_bytes()));
+        fs::write(stage.join(vehicle_scripts::CLEAN_SCRIPT), script)?;
     }
     if !popup_models.is_empty() {
         let script = popups::controller(&popup_models)?;
@@ -597,21 +605,30 @@ fn stage_plate(src: &Path, temp: &Path, plate: Option<&plate::Plate>, moves: &mu
 
 // Include the script in the same rollback as the vehicle registration.
 // Refuse to overwrite a foreign script even if it has the same filename.
-fn stage_popups(mods: &Path, stage: &Path, before: &Value, moves: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
-    let next = stage.join(popups::SCRIPT);
-    let previous = before.get("popup_script_sha256");
+fn stage_controllers(mods: &Path, stage: &Path, before: &Value, moves: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
+    for (file, key) in [
+        (popups::SCRIPT, "popup_script_sha256"),
+        (vehicle_scripts::CLEAN_SCRIPT, vehicle_scripts::CLEAN_DIGEST),
+    ] {
+        stage_controller(mods, stage, file, before.get(key), moves)?;
+    }
+    Ok(())
+}
+
+fn stage_controller(mods: &Path, stage: &Path, file: &str, previous: Option<&Value>, moves: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
+    let next = stage.join(file);
     if previous.is_none() && !next.exists() {
         return Ok(());
     }
     let scripts = mods.parent().ok_or("Missing VISE folder")?.join("scripts");
     dir(&scripts)?;
-    let live = scripts.join(popups::SCRIPT);
+    let live = scripts.join(file);
     if live.try_exists()? {
         plain(&live)?;
         if previous.and_then(Value::as_str) != Some(digest(&fs::read(&live)?).as_str()) {
-            return Err("Pop-up headlight script changed outside Workshop".into());
+            return Err(format!("{file} changed outside Workshop").into());
         }
-        moves.push((live.clone(), stage.join("previous-popups")));
+        moves.push((live.clone(), stage.join(format!("previous-{file}"))));
     }
     if next.exists() {
         moves.push((next, live));
@@ -1057,7 +1074,7 @@ pub fn change(
     }
     native_audio::stage(mods, stage, &before.1, &mut moves)?;
     stage_labels(mods, stage, &before.1, &mut moves)?;
-    stage_popups(mods, stage, &before.1, &mut moves)?;
+    stage_controllers(mods, stage, &before.1, &mut moves)?;
     for file in [MASTER, REPORT] {
         if !before.1.is_null() {
             moves.push((generated.join(file), stage.join(format!("old-{file}"))))
@@ -1082,18 +1099,18 @@ mod tests {
         fs::create_dir(&stage)?;
         fs::write(stage.join(popups::SCRIPT), popups::SOURCE)?;
         let mut moves = Vec::new();
-        stage_popups(&mods, &stage, &Value::Null, &mut moves)?;
+        stage_controllers(&mods, &stage, &Value::Null, &mut moves)?;
         publish(&moves)?;
         assert_eq!(fs::read_to_string(&live)?, popups::SOURCE);
         let report = json!({"popup_script_sha256": digest(popups::SOURCE.as_bytes())});
         moves.clear();
-        assert!(stage_popups(&mods, &stage, &Value::Null, &mut moves).is_ok());
+        assert!(stage_controllers(&mods, &stage, &Value::Null, &mut moves).is_ok());
         assert!(moves.is_empty());
         fs::write(&live, "custom")?;
-        assert!(stage_popups(&mods, &stage, &report, &mut moves).is_err());
+        assert!(stage_controllers(&mods, &stage, &report, &mut moves).is_err());
         assert!(moves.is_empty());
         fs::write(&live, popups::SOURCE)?;
-        stage_popups(&mods, &stage, &report, &mut moves)?;
+        stage_controllers(&mods, &stage, &report, &mut moves)?;
         publish(&moves)?;
         assert!(!live.exists());
         Ok(())

@@ -273,6 +273,11 @@ local px,py,pz = call("ENTITY::GET_ENTITY_COORDS","h,b->v3",car,true)
 assert(math.abs(px-x)<0.25 and math.abs(py-y)<0.25 and pz>z and pz<z+5, "Outside bay")
 if action == "freeze" then
     call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",car,true)
+    -- Fleet snapshots omit runner scripts. This is the disposable car
+    -- just spawned in the empty bay, verified by its full handle above.
+    if fleet and kind == "car" then
+        call("VEHICLE::_CLEAR_CARGO_FROM_VEHICLE","h,b->",car,true)
+    end
     return true
 end
 if popupDemo and action == "popup-high" then

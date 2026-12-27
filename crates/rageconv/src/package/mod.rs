@@ -6,8 +6,9 @@ mod identity;
 mod identifier;
 #[path = "../../../../shared/vehicle_labels.rs"]
 mod vehicle_labels;
-#[path = "../../../../shared/popups.rs"]
-mod popups;
+#[path = "../../../../shared/vehicle_scripts.rs"]
+mod vehicle_scripts;
+use vehicle_scripts::popups;
 mod install;
 pub(crate) mod mods;
 mod native_audio;
@@ -194,12 +195,12 @@ mod tests {
             (
                 "wv_sample_gta5",
                 "banshee",
-                "A26E4B50A8F20A16A0F27EE6AFCF85467996E245F99A9887919D4A91D10955C8",
+                "5008212A7609903B52E3B7719B931BEC3499EE86517330C7BF5F6943BB306242",
             ),
             (
                 "zzsample_gta5",
                 "asterope2",
-                "788D5D98A03605C049A461B2037482353A51BA56EA01C92EBBD37FDEA9E8A0EB",
+                "29DECC15C18E8B0BB3B867EAA9F5559D540CF5FA0B42D76D72C36DBAB115C2D7",
             ),
         ] {
             register(&mut doc, &vi, name, t, &layouts[t], false, false, &Default::default())?;

@@ -147,6 +147,8 @@ Workshop saves the tune alongside the import and leaves the original XML intact.
 
 ## Spawn a vehicle in VISE
 
+Workshop removes the donor's loose cabin, seat and door props when registering an imported car. Keep **vise-luau** and VISE spawn events enabled for trunk cleanup. For the first three seconds after a spawn, Workshop looks for a new car at the spawn point and checks for known groups of junk attached to it. It calls the game's clear cargo action once on a match. It skips ambiguous spawns and unrecognized cargo. Reopening a door or getting back in won't trigger cleanup.
+
 ### Spawn by name
 
 You can spawn by name without installing the Workshop extension. Launch the game, open VISE and enter the spawn ID shown in the Workshop gallery, such as `a80_gta5` for the Supra above.

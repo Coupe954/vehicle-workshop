@@ -12,8 +12,9 @@ use std::{
 pub mod vehicle_limit;
 #[path = "../../../shared/vehicle_labels.rs"]
 mod vehicle_labels;
-#[path = "../../../shared/popups.rs"]
-mod popups;
+#[path = "../../../shared/vehicle_scripts.rs"]
+mod vehicle_scripts;
+use vehicle_scripts::popups;
 
 pub const SUSPECT_EXE: &str = "victory-suspect.exe";
 const RUNNERS: &[&str] = &["vodka.exe", "vodka-continued.exe", SUSPECT_EXE, "darner.exe"];
@@ -247,6 +248,7 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
         check(&tmp.join(HANDLING), &info["vtol"]["sha256"])?;
     }
     let mut popup_models = Vec::new();
+    let mut clean_models = Vec::new();
     for id in names {
         let name = id
             .as_str()
@@ -275,6 +277,9 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
             }
         }
         let ini = fs::read_to_string(out.join("rvr-package.ini"))?;
+        if info["records"][name]["clean_spawn"] == true {
+            clean_models.push(name);
+        }
         let popup = popups::enabled(&ini);
         let door = popups::door(&ini);
         let has_roof = ini.lines().take_while(|s| s.trim() != "[files]").any(|s| s.trim() == "roof = convertible");
@@ -367,14 +372,25 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
     if has_popups != info.get("popup_script_sha256").is_some() {
         return Err(invalid("Inconsistent pop-up headlight registration"));
     }
-    if has_popups {
+    let has_cleanup = !clean_models.is_empty();
+    if has_cleanup != info.get(vehicle_scripts::CLEAN_DIGEST).is_some() {
+        return Err(invalid("Inconsistent spawn cleanup registration"));
+    }
+    if has_popups || has_cleanup {
         // Never import executable scripts from a collection. Record the digest
         // of the local controller so future upgrades can check ownership.
-        let script = popups::controller(&popup_models)?;
+        let clean = has_cleanup.then(|| vehicle_scripts::clean_spawn(&clean_models)).transpose()?;
+        let popup = has_popups.then(|| popups::controller(&popup_models)).transpose()?;
         let mut updated = info;
-        fs::write(tmp.join(popups::SCRIPT), &script)?;
-        let sum: String = Sha256::digest(script.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
-        updated["popup_script_sha256"] = Value::from(sum);
+        for (file, key, script) in [
+            (popups::SCRIPT, "popup_script_sha256", popup),
+            (vehicle_scripts::CLEAN_SCRIPT, vehicle_scripts::CLEAN_DIGEST, clean),
+        ] {
+            let Some(script) = script else { continue };
+            fs::write(tmp.join(file), &script)?;
+            let sum: String = Sha256::digest(script.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+            updated[key] = Value::from(sum);
+        }
         fs::write(tmp.join(REPORT), serde_json::to_vec_pretty(&updated).map_err(|_| invalid("Invalid registration"))?)?;
     }
     Ok(count)
@@ -451,14 +467,15 @@ fn publish(src: &Path, root: &Path) -> io::Result<usize> {
     let n = stage(src, tmp, mods)?;
     let mut paths = Vec::new();
     let report = json(&tmp.join(REPORT))?;
-    if report.get("popup_script_sha256").is_some() {
+    for file in [popups::SCRIPT, vehicle_scripts::CLEAN_SCRIPT] {
+        if !tmp.join(file).is_file() { continue; }
         let scripts = mods.parent().ok_or_else(|| invalid("Missing VISE folder"))?.join("scripts");
         mkdir(&scripts)?;
-        let dest = scripts.join(popups::SCRIPT);
+        let dest = scripts.join(file);
         if dest.try_exists()? {
-            return Err(invalid("A pop-up headlight script already exists in VISE."));
+            return Err(invalid("A Workshop controller already exists in VISE."));
         }
-        paths.push((tmp.join(popups::SCRIPT), dest));
+        paths.push((tmp.join(file), dest));
     }
     if let Some(labels) = report.get("vehicle_labels") {
         let labels = serde_json::from_value(labels.clone()).map_err(|_| invalid("Invalid vehicle labels"))?;
@@ -643,7 +660,8 @@ mod tests {
         fs::write(src.join(MASTER), b"demo").unwrap();
         let sum: String = hash(&src.join(MASTER)).unwrap().iter().map(|b| format!("{b:02x}")).collect();
         fs::write(src.join(REPORT), serde_json::json!({
-            "addons":[name], "sha256":sum, "popup_script_sha256":"old"
+            "addons":[name], "sha256":sum, "popup_script_sha256":"old",
+            "records":{(name):{"clean_spawn":true}}, "clean_spawn_script_sha256":"old"
         }).to_string()).unwrap();
         let mode = if door { "door_dside_r" } else { "true" };
         let clip = !door || roof == "convertible";
@@ -656,12 +674,16 @@ mod tests {
         }
         fs::write(model.join("rvr-package.ini"), ini).unwrap();
         fs::write(src.join(popups::SCRIPT), "foreign").unwrap();
+        fs::write(src.join(vehicle_scripts::CLEAN_SCRIPT), "foreign").unwrap();
         assert_eq!(publish(&src, &root).unwrap(), 1);
         assert_eq!(root.join(name).join(format!("addon/va_{name}.zcd")).is_file(), clip);
         let script = runner.join("scripts").join(popups::SCRIPT);
         assert_eq!(fs::read_to_string(&script).unwrap(), popups::controller(&[(name, door)]).unwrap());
         let info = json(&runner.join("mods").join(REPORT)).unwrap();
         check(&script, &info["popup_script_sha256"]).unwrap();
+        let clean = runner.join("scripts").join(vehicle_scripts::CLEAN_SCRIPT);
+        assert_eq!(fs::read_to_string(&clean).unwrap(), vehicle_scripts::clean_spawn(&[name]).unwrap());
+        check(&clean, &info[vehicle_scripts::CLEAN_DIGEST]).unwrap();
     }
 
     #[test]

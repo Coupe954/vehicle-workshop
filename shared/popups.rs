@@ -16,27 +16,7 @@ pub fn enabled(ini: &str) -> bool {
 
 // Only allow package identifiers in the generated Luau string literals.
 pub fn controller(names: &[(&str, bool)]) -> std::io::Result<String> {
-    let mut rows = String::new();
-    for &(name, door) in names {
-        if !name.ends_with("_gta5")
-            || !name
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-        {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "Invalid pop-up vehicle name",
-            ));
-        }
-        rows.push_str(&format!("    [vise.mm3_64(\"{name}\")] = {door},\n"));
-    }
-    let (before, after) = SOURCE.split_once("    -- WORKSHOP_MODELS").ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "Missing controller template marker",
-        )
-    })?;
-    Ok(format!("{before}{rows}{after}"))
+    super::render(SOURCE, names.iter().copied())
 }
 
 #[cfg(test)]
