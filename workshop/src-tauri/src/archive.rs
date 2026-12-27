@@ -1,6 +1,8 @@
 //! Read loose assets and open GTA V RPF7 archives. No external unpacker.
 #[path = "../../../shared/body_kit.rs"]
 mod body_kit;
+#[path = "../../../shared/roof.rs"]
+mod roof;
 use super::{err, safe, Result, LIMIT};
 use flate2::read::DeflateDecoder;
 use sevenz_rust2::{ArchiveReader, Password};
@@ -23,22 +25,22 @@ fn audio_source(name: &str) -> bool {
     AUDIO_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
 }
 
-fn audio_key(model: &str, meta: Option<&&[u8]>) -> String {
+fn model_field(model: &str, meta: Option<&&[u8]>, field: &str) -> String {
     let Some(doc) = meta.and_then(|data| std::str::from_utf8(data).ok())
         .and_then(|text| roxmltree::Document::parse(text).ok()) else {
-        return model.to_ascii_lowercase();
+        return String::new();
     };
     let Some(row) = doc.descendants().find(|n| n.has_tag_name("Item") && n.children()
         .any(|c| c.has_tag_name("modelName") && c.text().is_some_and(|s| s.trim().eq_ignore_ascii_case(model)))) else {
-        return model.to_ascii_lowercase();
+        return String::new();
     };
-    row.children().find(|n| n.has_tag_name("audioNameHash"))
+    row.children().find(|n| n.has_tag_name(field))
         .and_then(|n| n.text())
-        .map(str::trim).filter(|s| safe(s) && !s.eq_ignore_ascii_case("null")).unwrap_or(model).to_ascii_lowercase()
+        .map(str::trim).unwrap_or_default().to_ascii_lowercase()
 }
 
 fn asset(name: &str) -> bool {
-    [".yft", ".ytd", ".meta", ".gxt2"].iter().any(|s| name.ends_with(s))
+    [".yft", ".ytd", ".ycd", ".meta", ".gxt2"].iter().any(|s| name.ends_with(s))
         || audio_source(name)
 }
 
@@ -375,6 +377,7 @@ impl Package {
         let scope = self.models.get(name).ok_or("Unknown vehicle selection.")?;
         let mut files = BTreeMap::new();
         let mut attachments = Vec::new();
+        let mut animations = Vec::new();
         for (folder, group) in &self.groups {
             // Include shared data folders and tuning-only folders, but never take a sibling vehicle's metadata.
             if folder != scope
@@ -409,6 +412,10 @@ impl Package {
                 if folder != scope && self.groups[scope].files.contains_key(file) {
                     continue;
                 }
+                if file.ends_with(".ycd") {
+                    animations.push((file.as_str(), bytes.as_slice()));
+                    continue;
+                }
                 if (file.ends_with(".gxt2") || audio_source(file)) && files.contains_key(file.as_str()) {
                     continue;
                 }
@@ -417,10 +424,20 @@ impl Package {
                 }
             }
         }
+        if !animations.is_empty() {
+            let dict = model_field(name, files.get("vehicles.meta"), "animConvRoofDictName");
+            let wanted = roof::dictionaries(name, &dict);
+            for (file, bytes) in animations {
+                if wanted.iter().any(|s| s == file) && files.insert(file, bytes).is_some() {
+                    return Err(format!("Ambiguous roof animation: {file}"));
+                }
+            }
+        }
         if files.keys().any(|file| audio_source(file)) {
-            let key = audio_key(name, files.get("vehicles.meta"));
+            let audio = model_field(name, files.get("vehicles.meta"), "audioNameHash");
+            let key = if safe(&audio) && audio != "null" { audio.as_str() } else { name };
             files.retain(|file, _| !audio_source(file) ||
-                file.strip_prefix(&key).is_some_and(|suffix| AUDIO_SUFFIXES.contains(&suffix)));
+                file.strip_prefix(key).is_some_and(|suffix| AUDIO_SUFFIXES.contains(&suffix)));
         }
         if !attachments.is_empty() {
             let variations = files.get("carvariations.meta").copied().unwrap_or_default();
@@ -787,7 +804,7 @@ impl Import {
                 payload[8..12].copy_from_slice(&sys.to_le_bytes());
                 payload[12..16].copy_from_slice(&gfx.to_le_bytes());
             }
-            if let Some(owner) = container.strip_suffix("_mods.rpf") {
+            if let Some(owner) = container.strip_suffix("_mods.rpf").filter(|_| !name.ends_with(".ycd")) {
                 self.packed.add_attachment(owner, name.to_owned(), payload).map_err(Fatal)?;
             } else {
                 self.packed.add_asset(container, name.to_owned(), payload).map_err(Fatal)?;
@@ -1140,6 +1157,30 @@ mod tests {
         for ignored in ["extra.luau", "v6.awc", "v8_bad.awc"] {
             assert!(!car.join(ignored).exists());
         }
+    }
+
+    #[test]
+    fn only_keep_selected_roof_dictionary() {
+        let dir = pack(&[
+            ("demo.yft", b"body"),
+            ("vehicles.meta", b"<root><Item><modelName>other</modelName><animConvRoofDictName>va_other</animConvRoofDictName></Item><Item><modelName>DEMO</modelName><animConvRoofDictName>Custom_Fold</animConvRoofDictName></Item></root>"),
+            ("Custom_Fold.YCD", b"animation"), ("va_other.ycd", b"other"), ("va_demo.ycd", b"wrong"),
+        ]);
+        let lib = tempfile::tempdir().unwrap();
+        extract(&dir.path().join("vehicles.zip"), lib.path()).unwrap();
+        let car = lib.path().join("demo");
+        assert_eq!(std::fs::read(car.join("custom_fold.ycd")).unwrap(), b"animation");
+        assert!(!car.join("va_other.ycd").exists());
+        assert!(!car.join("va_demo.ycd").exists());
+    }
+
+    #[test]
+    fn loose_replacement_keeps_matching_animation() {
+        let dir = pack(&[("demo.yft", b"body"), ("va_demo.ycd", b"clip"), ("other.ycd", b"other")]);
+        let lib = tempfile::tempdir().unwrap();
+        extract(&dir.path().join("vehicles.zip"), lib.path()).unwrap();
+        assert!(lib.path().join("demo/va_demo.ycd").exists());
+        assert!(!lib.path().join("demo/other.ycd").exists());
     }
 
     #[test]

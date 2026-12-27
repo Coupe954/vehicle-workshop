@@ -186,6 +186,7 @@ pub(super) struct Fit {
     plane: bool,
     source_layout: String,
     enclosed: bool,
+    roof: Option<roof::Source>,
     cabin: Option<rageconv::skeleton::derive::CabinLight>,
     front: lights::Positions,
 }
@@ -228,6 +229,7 @@ pub(super) fn select(
     let get = |key: &str| row.map(|n| text(n, key)).unwrap_or_default();
     let flags = |key: &str| get("flags").split_whitespace().any(|f| f == key);
     let source_layout = get("layout").to_owned();
+    let roof = roof::Source::find(source, base, get("animConvRoofDictName"), get("animConvRoofName"), bones);
     let tank = flags("FLAG_IS_TANK");
     let mut ty = get("type").trim_start_matches("VEHICLE_TYPE_");
     let class = match get("vehicleClass") {
@@ -256,7 +258,7 @@ pub(super) fn select(
         } else if has("forks_u") {
             "BIKE"
         } else {
-            return Ok(("banshee".into(), get("handlingId").into(), Fit { source_layout, front: front()?, ..Fit::default() }));
+            return Ok(("banshee".into(), get("handlingId").into(), Fit { source_layout, roof, front: front()?, ..Fit::default() }));
         };
     }
     let amphib = ty == "AMPHIBIOUS_AUTOMOBILE" && class == 19;
@@ -286,7 +288,7 @@ pub(super) fn select(
         "HELI" => 5,
         "BIKE" => 7,
         "BOAT" => 9,
-        _ => return Ok(("banshee".into(), id, Fit { source_layout, front: front()?, ..Fit::default() })),
+        _ => return Ok(("banshee".into(), id, Fit { source_layout, roof, front: front()?, ..Fit::default() })),
     };
     let stock = Doc::stock(fs::read(vi.join(MASTER))?)?;
     let enclosed = row.is_some_and(|r| fixed_roof(r, &names));
@@ -428,7 +430,7 @@ pub(super) fn select(
         None
     };
     let front = if layouts[&template].group.starts_with("cars_") { front()? } else { Default::default() };
-    Ok((template, id, Fit { plane: kind == PLANE, source_layout, enclosed, cabin, front }))
+    Ok((template, id, Fit { plane: kind == PLANE, source_layout, enclosed, roof, cabin, front }))
 }
 /// The file with the car's own identity.
 ///
@@ -484,7 +486,7 @@ pub fn build(
     }
     args.extend(["--name", name, "--levels", "--textures", "embedded", "-o"].map(String::from));
     args.push(tmp.display().to_string());
-    let (t, id, Fit { plane, source_layout, enclosed, cabin, front }) = select(vi, source, base, layouts)?;
+    let (t, id, Fit { plane, source_layout, enclosed, roof, cabin, front }) = select(vi, source, base, layouts)?;
     let t = resolve_donor(vi, layouts, t, settings.donor.as_deref())?;
     let tune = &settings.values;
     let d = &layouts[&t];
@@ -588,15 +590,35 @@ pub fn build(
     let mut collision = json!({});
     let mut review = std::collections::BTreeSet::new();
     let mut flagged = 0;
+    let mut roof_channels = Vec::new();
     for s in ["", "_hi", "_mid"] {
         let stem = format!("{name}{s}");
         let stored = fs::read(tmp.join(format!("{stem}.#ft")))?;
         let data = Rsc8::parse(&stored)?;
         // The game addresses the joints of all three files by number and crashes when a number does not exist.
-        let own = joints(&data.virtual_())?.0;
+        let mut body = data.virtual_();
+        let (own, table) = joints(&body)?;
+        if car && s.is_empty() {
+            if let Some(src) = &roof {
+                let dict = format!("va_{name}");
+                match src.convert(&dict, &own, &body, table) {
+                    Ok(clip) => {
+                        write(format!("{dict}.zcd"), clip.bytes)?;
+                        roof_channels = clip.channels;
+                        println!("workshop:Converted retractable roof for {name}");
+                    }
+                    Err(err) => {
+                        let warning = format!("Skipped roof animation for {name}: {err}");
+                        println!("workshop:{warning}");
+                        fs::write(folder.join("rvr-roof.txt"), warning)?;
+                    }
+                }
+            }
+        }
         if rig.get_or_insert_with(|| own.clone()) != &own {
             return Err(format!("{stem} has other joints than {name}").into());
         }
+        roof::enable_channels(&mut body, table, &roof_channels)?;
         let gpu = data.physical();
         let report = read_json(&tmp.join(format!("{stem}.report.json")))?;
         if plate.is_some() {
@@ -621,7 +643,7 @@ pub fn build(
                 }
             }
         }
-        write(format!("{stem}.zft"), loose(98, data.virtual_(), &gpu))?;
+        write(format!("{stem}.zft"), loose(98, body, &gpu))?;
         delta += &format!("uniq u64 {:016x}\n", h(&stem));
         if !report["glowing_lamps"].is_null() {
             lamps.glowing.extend(serde_json::from_value::<lights::Glowing>(report["glowing_lamps"].clone())?);
@@ -718,7 +740,9 @@ pub fn build(
     if options.aircraft_entries.is_some_and(|p| p.pilot_right) {
         ini.push_str("aircraft_entries = right_left\n");
     }
-    if enclosed {
+    if !roof_channels.is_empty() {
+        ini.push_str("roof = convertible\n");
+    } else if enclosed {
         ini.push_str("roof = fixed\n");
     }
     if handling == "private" {

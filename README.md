@@ -55,6 +55,10 @@ On **Import vehicle**, drop a trusted ZIP, 7z or RAR archive onto the window or 
 
 If the archive contains a separate ZIP for each vehicle, drop the outer archive directly. Workshop reads one level of nested ZIPs and keeps each vehicle package's files separate. For deeper nesting, extract the individual vehicle ZIPs and open them one at a time.
 
+**Retractable roofs** work automatically when the mod includes a compatible GTA V roof animation. For loose imports, select the matching `.ycd` and `vehicles.meta` alongside the vehicle files. With the engine running, use **Convertible Top** in Vehicle Controls. A roof provided only as a tuning part has no animation to convert.
+
+Older imports may lack the animation file. Copy the original matching `.ycd` into `%LOCALAPPDATA%\local.rageconv.workshop\imports\<car>` and rebuild the vehicle. If the animation is incompatible, Workshop skips it and records the reason in `rvr-roof.txt` in the converted package.
+
 ![Import vehicle screen with the archive drop area, Browse files button and installed vehicles](docs/screenshots/import.jpg)
 
 Open **All Vehicles** and select a vehicle to see its gallery. Close the game, then click **Install**. You can leave the launcher open. Wait for the green confirmation before launching the game.

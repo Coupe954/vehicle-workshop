@@ -11,6 +11,7 @@ pub(crate) mod mods;
 mod native_audio;
 pub(crate) mod plate;
 mod lights;
+mod roof;
 mod vehicle;
 mod wheels;
 fn text<'a>(n: roxmltree::Node<'a, '_>, tag: &str) -> &'a str {

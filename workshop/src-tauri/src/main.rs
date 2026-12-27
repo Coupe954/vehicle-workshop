@@ -198,7 +198,7 @@ fn imported(folder: PathBuf) -> Option<Vehicle> {
         .ok()?
         .flatten()
         .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|s| s.ends_with(".yft") || s.ends_with(".ytd") || s.ends_with(".meta") || s.ends_with(".awc") || s.ends_with(".rel"))
+        .filter(|s| s.ends_with(".yft") || s.ends_with(".ytd") || s.ends_with(".ycd") || s.ends_with(".meta") || s.ends_with(".awc") || s.ends_with(".rel"))
         .collect();
     files.sort();
     if !files.iter().any(|f| f.ends_with(".yft")) {
@@ -627,9 +627,9 @@ async fn choose(app: tauri::AppHandle, folder: bool) -> Result<Option<PathBuf>> 
 #[tauri::command]
 async fn choose_import_files() -> Result<Option<Vec<PathBuf>>> {
     Ok(rfd::AsyncFileDialog::new()
-        .add_filter("Vehicle files", &["zip", "7z", "rar", "rpf", "yft", "ytd", "meta"])
+        .add_filter("Vehicle files", &["zip", "7z", "rar", "rpf", "yft", "ytd", "ycd", "meta"])
         .add_filter("Vehicle archive", &["zip", "7z", "rar"])
-        .add_filter("Loose vehicle files", &["rpf", "yft", "ytd", "meta"])
+        .add_filter("Loose vehicle files", &["rpf", "yft", "ytd", "ycd", "meta"])
         .pick_files()
         .await
         .map(|files| files.into_iter().map(|f| f.path().into()).collect()))

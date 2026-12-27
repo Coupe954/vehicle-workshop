@@ -61,7 +61,22 @@ fn template(path: &Path, name: &str, layouts: &BTreeMap<String, Layout>) -> Resu
 fn verified(path: &Path, name: &str, layouts: &BTreeMap<String, Layout>) -> Result<String> {
     let t = template(path, name, layouts)?;
     let raw = fs::read_to_string(path.join("rvr-package.ini"))?;
-    let mut checked = 0;
+    let convertible = has_convertible_roof(&raw);
+    let mut expected = vec![
+        format!("{name}.zft"),
+        format!("{name}_hi.zft"),
+        format!("{name}_mid.zft"),
+        format!("{name}_vehicleinfostr.zmt"),
+    ];
+    if path.join(GROUND).is_file() {
+        expected.push(format!("{name}_handlinginfo.zmt"));
+    }
+    if convertible {
+        if !layouts[&t].group.starts_with("cars_") {
+            return Err("Convertible roof requires a car".into());
+        }
+        expected.push(format!("va_{name}.zcd"));
+    }
     for line in raw
         .lines()
         .skip_while(|l| l.trim() != "[files]")
@@ -73,29 +88,40 @@ fn verified(path: &Path, name: &str, layouts: &BTreeMap<String, Layout>) -> Resu
         }
         let (file, hash) = line.split_once('=').ok_or("Malformed package manifest")?;
         let file = file.trim();
-        if ![
-            ".zft",
-            "_hi.zft",
-            "_mid.zft",
-            "_vehicleinfostr.zmt",
-            "_handlinginfo.zmt",
-        ]
-        .iter()
-        .any(|suffix| file == format!("{name}{suffix}"))
-        {
-            return Err("Invalid package filename".into());
-        }
+        let index = expected
+            .iter()
+            .position(|s| s == file)
+            .ok_or("Invalid package filename")?;
+        expected.swap_remove(index);
         let entry = path.join("addon").join(file);
         plain(&entry)?;
-        if digest(&fs::read(entry)?) != hash.trim() {
+        let data = fs::read(entry)?;
+        if digest(&data) != hash.trim() {
             return Err(format!("Package checksum mismatch for {file}").into());
         }
-        checked += 1;
+        if let Some(dict) = file.strip_suffix(".zcd") {
+            verify_roof_dictionary(&data, dict)?;
+        }
     }
-    if checked != 4 + path.join(GROUND).is_file() as usize {
+    if !expected.is_empty() {
         return Err("Incomplete file manifest".into());
     }
     Ok(t)
+}
+// RAGE indexes clips by both the dictionary and clip hashes. Renaming a
+// streamed file alone can leave the controller waiting forever in state 1.
+fn verify_roof_dictionary(data: &[u8], dict: &str) -> Result<()> {
+    const DICT_HASH: usize = 16 + 0x68; // RSC8 header + crClipDictionary
+    if !data.starts_with(b"RSC8") || data.len() < DICT_HASH + 4 || u(data, DICT_HASH) != j(dict) {
+        return Err(format!("Expected an animation compiled for {dict}.zcd").into());
+    }
+    Ok(())
+}
+fn has_convertible_roof(ini: &str) -> bool {
+    ini.lines()
+        .take_while(|l| l.trim() != "[files]")
+        .filter_map(|l| l.split_once('='))
+        .any(|(k, v)| k.trim() == "roof" && v.trim() == "convertible")
 }
 fn snapshot(
     root: &Path,
@@ -267,8 +293,13 @@ fn generate(
         }
         if car {
             let fixed = option("roof", "fixed");
-            d.set_car_flags(n, fixed)?;
-            if fixed {
+            let convertible = has_convertible_roof(&ini);
+            d.set_car_flags(n, fixed || convertible)?;
+            if convertible {
+                let dictionary = format!("va_{n}");
+                d.set_convertible(n, &dictionary)?;
+                report["records"][n]["roof"] = json!("convertible");
+            } else if fixed {
                 report["records"][n]["roof"] = json!("fixed");
             }
             if let Some(axles) = wheels::from_manifest(&ini)? {
@@ -468,7 +499,7 @@ fn stamp_with(
         let p = f?.path();
         if matches!(
             p.extension().and_then(|s| s.to_str()),
-            Some("yft" | "ytd" | "meta" | "awc" | "rel")
+            Some("yft" | "ytd" | "ycd" | "meta" | "awc" | "rel")
         ) {
             plain(&p)?;
             files.push(p)
@@ -999,6 +1030,15 @@ pub fn change(
 mod tests {
     use super::*;
     #[test]
+    fn roof_dictionary_must_match_the_streamed_name() {
+        let mut header = [0u8; 124];
+        header[..4].copy_from_slice(b"RSC8");
+        header[120..].copy_from_slice(&j("va_c8c").to_le_bytes());
+        assert!(verify_roof_dictionary(&header, "va_c8c").is_ok());
+        assert!(verify_roof_dictionary(&header, "va_c8c_gta5").is_err());
+        assert!(verify_roof_dictionary(&header[..123], "va_c8c").is_err());
+    }
+    #[test]
     fn replacement_preserves_only_explicit_native_wheel_choice() -> Result<()> {
         let old = tempfile::tempdir()?;
         let staged = tempfile::tempdir()?;
@@ -1014,6 +1054,18 @@ mod tests {
         fs::write(&next, "{}")?;
         preserve_wheel_selection(old.path(), staged.path())?;
         assert_eq!(read_json(&next)?, json!({}));
+        Ok(())
+    }
+    #[test]
+    fn roof_dictionary_invalidates_the_prepared_package() -> Result<()> {
+        let src = tempfile::tempdir()?;
+        let path = src.path().join("va_example.ycd");
+        let original = stamp(src.path())?;
+        fs::write(&path, b"fold")?;
+        let first = stamp(src.path())?;
+        assert_ne!(original, first);
+        fs::write(&path, b"modified")?;
+        assert_ne!(first, stamp(src.path())?);
         Ok(())
     }
     #[test]

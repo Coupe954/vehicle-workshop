@@ -11,10 +11,29 @@ import json
 from PIL import Image
 
 import photos
+import roof_demo
 import scenery
 
 
 class PhotoTests(unittest.TestCase):
+    def test_native_roof_requires_motion_in_both_directions(self):
+        samples = iter([(0, .1357), (1, .1357), (1, -.42), (2, -.8911),
+                        (3, -.89), (3, -.35), (0, .1357)])
+        commands = []
+
+        def run(action):
+            if action == "roof-state":
+                state, hinge = next(samples)
+                return dict(state=state, hinge=hinge)
+            if action != "sweep":
+                commands.append(action)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(roof_demo.time, "sleep"):
+            roof_demo.capture(Path(tmp), lambda pose: None, lambda: Image.new("RGB", (1, 1)), run)
+            self.assertEqual(len(list(Path(tmp).glob("*.png"))), 5)
+            self.assertEqual(commands, ["roof-driver", "roof-lower", "roof-raise"])
+            self.assertEqual(len(json.loads((Path(tmp) / "roof.json").read_text())), 7)
+
     def test_mural_wall_uses_contiguous_geometry_and_separate_uv_regions(self):
         for mural, keys in scenery.MURALS.items():
             bay = scenery.floor(1)

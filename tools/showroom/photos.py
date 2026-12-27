@@ -230,7 +230,7 @@ def capture_both(model, camera, *, mural=None, shots=None):
 
 
 def capture(model, camera, *, kind="car", batch_dir=None, run_dir=None, slot=1, keep=True,
-            night=False, both=False, mural=None, shots=None):
+            night=False, both=False, mural=None, shots=None, roof_demo=False):
     client = DevBridgeClient("http://127.0.0.1:" + str(int(os.environ["VISE_DEV_BRIDGE_PORT"])),
                              token=os.environ["VISE_DEV_BRIDGE_TOKEN"], timeout=12)
     script = (HERE / "photo.luau").read_text(encoding="utf-8")
@@ -342,6 +342,14 @@ def capture(model, camera, *, kind="car", batch_dir=None, run_dir=None, slot=1, 
             dest = batch_dir / model
         else:
             dest = photo_root(night) / model / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        if roof_demo:
+            import roof_demo as demo
+            dest.mkdir(parents=True, exist_ok=False)
+            demo.capture(dest, pose_vehicle, frame, run)
+            finished = True
+            print(f"Saved {dest}", flush=True)
+            return dest
+
         def save_period(staging):
             nonlocal opened
             gallery = staging / "preview"
@@ -473,6 +481,7 @@ def main(argv=None):
     parser.add_argument("model")
     parser.add_argument("arg", help="Installed vehicle folder or game camera handle")
     parser.add_argument("--mural", choices=scenery.MURALS)
+    parser.add_argument("--roof-demo", action="store_true")
     parser.add_argument("--shots", help="Comma-separated camera names or lights, taillights, headlights")
     parser.add_argument("--before", type=Path, help="Saved Bay 01 run to compare with the new captures")
     parser.add_argument("--before-label")
@@ -483,6 +492,8 @@ def main(argv=None):
     lighting.add_argument("--both", action="store_true", help="Day and midnight (default for the fleet)")
     options = parser.parse_args(argv)
     action, model, arg = options.action, options.model, options.arg
+    if options.roof_demo and (model != "c8c_gta5" or options.before or options.both or options.mural):
+        parser.error("The roof demo requires one C8 and one lighting period.")
     shots = select_shots(parser, options)
     if model.lower() == "all":
         model = "all"
@@ -511,6 +522,8 @@ def main(argv=None):
     if (RUNNER / ".workshop-bay01").read_text().strip() != "Direct-Bay01-v1":
         raise ValueError("Unrecognized photo runner.")
     if action == "stage":
+        if options.roof_demo and not (Path(arg) / model / "addon" / f"va_{model}.zcd").is_file():
+            raise ValueError("Install the C8 with its roof animation in Workshop first.")
         stage(model, arg)
     elif action == "scenery":
         refresh_scenery(arg, RUNNER, options.mural)
@@ -518,7 +531,8 @@ def main(argv=None):
         if options.both:
             directory = capture_both(model, int(arg), mural=options.mural, shots=shots)
         else:
-            directory = capture(model, int(arg), night=options.night, mural=options.mural, shots=shots)
+            directory = capture(model, int(arg), night=options.night, mural=options.mural, shots=shots,
+                                roof_demo=options.roof_demo)
         if options.before:
             compare.build(options.before, directory, directory / "review", **labels)
     else:

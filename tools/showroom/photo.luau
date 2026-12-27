@@ -175,6 +175,30 @@ if action == "found" then
     return id
 end
 assert(id == expected, "Vehicle identity changed")
+if string.sub(action,1,5) == "roof-" then
+    assert(model == vise.mm3_64("c8c_gta5") and not fleet)
+    local ped = call("PLAYER::GET_PLAYER_PED","i32->h",0)
+    assert(call("VEHICLE::IS_VEHICLE_A_CONVERTIBLE","h,b->b",car,false),"No native convertible controller")
+    if action == "roof-driver" then
+        call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",ped,false)
+        call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",car,false)
+        call("PED::SET_PED_INTO_VEHICLE","h,h,i32->",ped,car,-1)
+        call("VEHICLE::SET_VEHICLE_ENGINE_ON","h,b,b,b->",car,true,true,false)
+        call("VEHICLE::SET_VEHICLE_HANDBRAKE","h,b->",car,true)
+        return
+    end
+    assert(call("VEHICLE::GET_PED_IN_VEHICLE_SEAT","h,i32->h",car,-1)==ped,"Driver left the C8")
+    if action == "roof-lower" then
+        call("VEHICLE::LOWER_CONVERTIBLE_ROOF","h,b->",car,false)
+    elseif action == "roof-raise" then
+        call("VEHICLE::RAISE_CONVERTIBLE_ROOF","h,b->",car,false)
+    end
+    local i = call("ENTITY::GET_ENTITY_BONE_INDEX_BY_NAME","h,u32->i32",car,vise.joaat("Hingle_12"))
+    assert(i >= 0,"Missing C8 roof hinge")
+    local bx,by,bz = call("ENTITY::GET_WORLD_POSITION_OF_ENTITY_BONE","h,i32->v3",car,i)
+    local _,offset = call("ENTITY::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS","h,v3->v3",car,bx,by,bz)
+    return {state=call("VEHICLE::GET_CONVERTIBLE_ROOF_STATE","h->i32",car),hinge=offset}
+end
 local function headlights(on)
     if not night or kind == "aircraft" then return end
     call("VEHICLE::SET_VEHICLE_FULLBEAM","h,b->",car,false)
