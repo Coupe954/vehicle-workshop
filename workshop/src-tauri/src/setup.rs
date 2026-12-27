@@ -65,7 +65,9 @@ pub(super) async fn check_vise_update(current: String) -> Result<Option<ViseRele
     }).await.map_err(err)?
 }
 
-const RUNNER_PROMPT: &str = "Choose the VODKA, Vodka Continued, VIctory Suspect or Darner runner folder, or the LarpMoreBetter folder or its bin subfolder.";
+const RUNNER_PROMPT: &str = "Choose the VODKA, Vodka Continued, VIctory Suspect or Darner runner folder, the LarpMoreBetter folder or its bin subfolder, or the Coroq folder or its VISE hook folder.";
+const COROQ_PROMPT: &str = "Coroq has no VISE script hook yet. Add vise_kelvaroq_hook.dll from the VISE Kelvaroq bundle on its Mods page, then choose this folder again.";
+const COROQ_VISE: &str = "Coroq loads VISE as a script hook. Install or update it with the VISE Kelvaroq bundle.";
 
 pub fn runner(dir: &Path) -> Option<PathBuf> {
     match fs::read_to_string(dir.join("runner-path.txt")) {
@@ -90,7 +92,9 @@ pub(super) async fn choose_runner(app: tauri::AppHandle) -> Result<()> {
         .pick_folder()
         .await
     {
-        let runner = launcher::runner_folder(folder.path()).ok_or(RUNNER_PROMPT)?;
+        let runner = launcher::runner_folder(folder.path()).ok_or_else(|| {
+            if launcher::coroq(folder.path()) { COROQ_PROMPT } else { RUNNER_PROMPT }
+        })?;
         let dir = data(&app)?;
         fs::write(
             dir.join("runner-path.txt"),
@@ -285,6 +289,10 @@ pub(super) struct Upgrade {
 fn check_target(dir: &Path, folder: &Path, upgrade: Option<&Upgrade>) -> Result<(Option<Version>, String)> {
     if runner(dir).as_deref() != Some(folder) || !launcher::valid_runner(folder) {
         return Err("Runner folder changed. Select the runner folder again.".into());
+    }
+    // The runner bundle starts VISE from a proxy DLL, which Coroq never loads.
+    if launcher::coroq_hook(folder) {
+        return Err(COROQ_VISE.into());
     }
     if let Some(request) = upgrade {
         let (version, menu) = installed(folder)
@@ -544,6 +552,24 @@ mod tests {
         fs::write(folder.join("vise_core.dll"), "").unwrap();
         fs::write(folder.join("plugins/vise-vfs.asi"), "").unwrap();
         assert_eq!(target(dir).unwrap(), folder.join("mods/stream/vehicles"));
+    }
+
+    #[test]
+    fn coroq_uses_its_vise_hook_folder_and_never_the_runner_bundle() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path();
+        let vise = dir.join("VISE-Hook");
+        fs::create_dir_all(vise.join("plugins")).unwrap();
+        fs::write(dir.join("runner-path.txt"), vise.to_str().unwrap()).unwrap();
+        assert!(runner(dir).is_none());
+        fs::write(vise.join("vise_kelvaroq_hook.dll"), "").unwrap();
+        assert_eq!(runner(dir).as_ref(), Some(&vise));
+        assert!(target(dir).is_none());
+        assert_eq!(check_target(dir, &vise, None).unwrap_err(), COROQ_VISE);
+        fs::write(vise.join("vise_core.dll"), "").unwrap();
+        fs::write(vise.join("plugins/vise-vfs.asi"), "").unwrap();
+        assert_eq!(target(dir).unwrap(), vise.join("mods/stream/vehicles"));
+        assert_eq!(check_target(dir, &vise, None).unwrap_err(), COROQ_VISE);
     }
 
     #[test]
