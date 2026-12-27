@@ -65,7 +65,7 @@ pub(super) async fn check_vise_update(current: String) -> Result<Option<ViseRele
     }).await.map_err(err)?
 }
 
-const RUNNER_PROMPT: &str = "Choose the VODKA, VIctory Suspect or Darner runner folder, or the LarpMoreBetter folder or its bin subfolder.";
+const RUNNER_PROMPT: &str = "Choose the VODKA, Vodka Continued, VIctory Suspect or Darner runner folder, or the LarpMoreBetter folder or its bin subfolder.";
 
 pub fn runner(dir: &Path) -> Option<PathBuf> {
     match fs::read_to_string(dir.join("runner-path.txt")) {
@@ -525,6 +525,25 @@ mod tests {
             install(dir, &runner, Plugin::Vtol, true).unwrap();
             assert!(same_file(&src, &dest));
         }
+    }
+
+    #[test]
+    fn vodka_continued_uses_the_selected_folder_and_existing_vise_installation() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path();
+        let folder = dir.join("Vodka Continued");
+        fs::create_dir_all(folder.join("plugins")).unwrap();
+        fs::write(dir.join("runner-path.txt"), folder.to_str().unwrap()).unwrap();
+        fs::write(folder.join("vodka-continued-launcher.exe"), "").unwrap();
+        assert!(runner(dir).is_none());
+
+        fs::write(folder.join("vodka-continued.exe"), "").unwrap();
+        assert_eq!(launcher::runner_folder(&folder).as_ref(), Some(&folder));
+        assert_eq!(runner(dir).as_ref(), Some(&folder));
+        assert!(target(dir).is_none());
+        fs::write(folder.join("vise_core.dll"), "").unwrap();
+        fs::write(folder.join("plugins/vise-vfs.asi"), "").unwrap();
+        assert_eq!(target(dir).unwrap(), folder.join("mods/stream/vehicles"));
     }
 
     #[test]

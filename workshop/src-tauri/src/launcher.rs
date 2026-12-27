@@ -14,7 +14,7 @@ pub mod vehicle_limit;
 mod vehicle_labels;
 
 pub const SUSPECT_EXE: &str = "victory-suspect.exe";
-const RUNNERS: &[&str] = &["vodka.exe", SUSPECT_EXE, "darner.exe"];
+const RUNNERS: &[&str] = &["vodka.exe", "vodka-continued.exe", SUSPECT_EXE, "darner.exe"];
 const LARP_RUNNERS: &[&str] = &["larp.exe", "larp-znver5.exe"];
 
 pub(super) fn valid_runner(folder: &Path) -> bool {
@@ -470,11 +470,16 @@ mod tests {
 
     #[test]
     fn only_game_runners_block_installation() {
-        for name in ["vodka.exe", "VODKA.EXE", "VIctory-Suspect.exe", "Darner.exe", "larp.exe", "LARP-ZNVER5.EXE"] {
+        for name in [
+            "vodka.exe", "VODKA.EXE", "Vodka-Continued.EXE", "VIctory-Suspect.exe",
+            "Darner.exe", "larp.exe", "LARP-ZNVER5.EXE",
+        ] {
             assert!(runner_process(name), "{name}");
         }
         for name in [
             "vodka-launcher.exe",
+            "vodka-continued-launcher.exe",
+            "vodka-continued-helper.exe",
             "larp-launcher.exe",
             "larp-helper.exe",
             "VIctory-Suspect-Launcher.exe",
