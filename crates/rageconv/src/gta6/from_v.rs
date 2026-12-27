@@ -394,6 +394,7 @@ fn _dtype_used(_: DType) {}
 use crate::convert::geometry::{repair_surface, translate_geometry};
 use crate::convert::signals::Beams;
 use crate::convert::{glowing, lenses, plates};
+use crate::convert::glowing::DOOR_LIGHT;
 use crate::gta6::lamp_lenses::{self, SplitLenses, Variants};
 use crate::gta6::panel_returns::{dash_backs, door_returns};
 use crate::gta6::unique_materials;
@@ -1986,6 +1987,16 @@ pub fn materials_and_geometry(
         extras.set("v_shader", plan.v_shader.as_str());
         if let Some(source) = d5.shaders.get(index) {
             lamp_lenses::record_lamp_inputs(source, &mat, o.available_textures.as_ref(), &mut extras)?;
+            if source.extras.get(DOOR_LIGHT).is_some() && extras.get("supplied_lamp_atlas").is_some() {
+                // The transparent layer attenuates the light through the source mask.
+                let gain = crate::convert::glowing::strength(source);
+                mat.set_value("emissivemultiplier", &[(gain * 8.).min(30.)], "door backlight")?;
+                extras.set(DOOR_LIGHT, true);
+            }
+            if source.extras.get(crate::convert::ground::PUDDLE_LIGHT).is_some()
+                && extras.get("supplied_lamp_atlas").is_some() {
+                mat.set_value("emissivemultiplier", &[30.], "door puddle light")?;
+            }
         }
         extras.set("source_material", crate::materials::audit::source(index, rec, &names, &plan, assets));
         if plan.v_shader == "vehicle_vehglass"
@@ -2477,6 +2488,12 @@ fn geometry_body(
         }
         g.vertices = fill_missing(&g.vertices, &g.indices, h, report, &where_, None);
         if shaders[si as usize].name.as_deref() == Some("standard_vehicle_emissive_layer") {
+            // Both maps use the source picture. UV1 in V is for dirt.
+            if shaders[si as usize].extras.get(DOOR_LIGHT).is_some() {
+                if let [Some(base), second, ..] = g.vertices.uvs.as_mut_slice() {
+                    *second = Some(base.clone());
+                }
+            }
             if let Some(mat) = shaders[si as usize].material.as_deref() {
                 if lamp_lenses::shared_atlas_uv_repair(&mut g.vertices, mat, |src| {
                     available.is_some_and(|a| a.contains(src))

@@ -1052,6 +1052,11 @@ fn convert_level(
     let full_stem = stem_of(yft);
     let model = full_stem.strip_suffix(level_suffix(yft).as_str()).unwrap_or(&full_stem).to_string();
     let name = o.name.as_deref().unwrap_or(&model);
+    let source = Path::new(yft);
+    let folder = source.parent().unwrap_or(Path::new(""));
+    if let Some(colour) = crate::preview_style::trim_light_colour(folder, &model) {
+        crate::convert::glowing::tint_door_lights(&mut g5.fragment.drawable, colour);
+    }
     let shaders = &mut g5.fragment.drawable.shaders;
     crate::textures::material_colour::draw_plain_glass(shaders, &mut texs, name);
     crate::textures::material_colour::multiply_material_colours(shaders, &mut texs, name, &mut report);
@@ -1065,8 +1070,6 @@ fn convert_level(
         .collect();
     t_.push(("textures".into(), t.elapsed().as_secs_f64()));
     let t = Instant::now();
-    let source = Path::new(yft);
-    let folder = source.parent().unwrap_or(Path::new(""));
     let bone_names: Vec<String> = {
         let mut v: Vec<String> = g5
             .fragment

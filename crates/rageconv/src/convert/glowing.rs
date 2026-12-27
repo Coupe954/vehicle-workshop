@@ -8,7 +8,7 @@ use super::lamps::LAMP_SHADER;
 use super::signals::{faces, gap, lamps, zones, Lamp, Point, Zones, ALWAYS_ON};
 use super::tail_lamps::NEAR_LAMP;
 use crate::gta6::island_indices;
-use crate::gta6::lamp_lenses::{_subset, tris};
+use crate::gta6::lamp_lenses::{_subset, dominant, is_lamp_joint, tris};
 use crate::hashes::joaat;
 use crate::ir::{Fragment, Geometry, Lod, Shader};
 use crate::textures::material_colour::own_colour;
@@ -23,6 +23,46 @@ const SWITCHED: std::ops::RangeInclusive<i128> = 1..=13;
 const SAME_STRIP: f32 = 0.05;
 
 const SOURCE: &str = "workshop_glowing_source";
+pub(crate) const DOOR_LIGHT: &str = "workshop_door_light";
+
+/// A door strip can share its material with trim on the dashboard. Leave
+/// numbered lamps and materials shared with exterior lights alone.
+pub(crate) fn tint_door_lights(d: &mut crate::ir::Drawable, colour: [u8; 3]) {
+    let Some(skeleton) = &d.skeleton else { return };
+    for (index, shader) in d.shaders.iter_mut().enumerate() {
+        if shader.name.as_deref() != Some(LAMP_SHADER) {
+            continue;
+        }
+        let Some(p) = shader.params.iter_mut().find(|p| p.name.as_deref() == Some("matDiffuseColor")) else { continue };
+        let Some(v) = p.value.as_nd() else { continue };
+        if !v.as_f64_vec().starts_with(&[2., 6., 6.]) {
+            continue;
+        }
+        let mut door = false;
+        let mut parts = d.lods.iter().flatten().flat_map(|l| &l.models).flat_map(|m| &m.geometries)
+            .filter(|g| g.shader_index == index as i64);
+        let trim = parts.all(|g| {
+            let v = &g.vertices;
+            let Some(c) = v.colors.first().and_then(Option::as_ref) else { return false };
+            let Some(palette) = &g.bone_palette else { return false };
+            if v.blend_indices.is_none() || v.blend_weights.is_none() || c.size() != 4 * v.count() {
+                return false;
+            }
+            let (ids, weights) = dominant(v);
+            ids.iter().enumerate().all(|(i, &id)| {
+                let Some(b) = palette.get(id).and_then(|&n| skeleton.bones.get(n as usize)) else { return false };
+                let name = b.name.to_ascii_lowercase();
+                door |= name.starts_with("door_dside_") || name.starts_with("door_pside_");
+                weights[i] == 255 && c.get_int(4 * i + 3) == ALWAYS_ON && !is_lamp_joint(&name)
+            })
+        });
+        if trim && door {
+            let [r, g, b] = colour.map(|x| f32::from(x) / 255.);
+            p.value = crate::value::Value::Nd(NdArray::from_f32(vec![4], &[r, g, b, 0.]));
+            shader.extras.set(DOOR_LIGHT, true);
+        }
+    }
+}
 
 /// GTA V has no emissiveMultiplier for instruments, so they glow with their plain colour.
 const PLAIN_STRENGTH: f64 = 1.;
@@ -164,6 +204,30 @@ mod tests {
         let geometries = &d.lods[0].as_ref().unwrap().models[0].geometries;
         let number = |g: &Geometry| g.vertices.colors[0].as_ref().unwrap().get_int(3);
         geometries.iter().map(|g| (d.shaders[g.shader_index as usize].name.as_deref().unwrap(), number(g))).collect()
+    }
+
+    #[test]
+    fn only_unassigned_door_lamps_pick_up_the_trim_colour() {
+        for (bone, shared, number, slot, tinted) in [
+            ("door_dside_f", "badges", 0, 6., true),
+            ("door_pside_r", "door_dside_r", 0, 6., true),
+            ("door_dside_f", "door_pside_f", 3, 6., false),
+            ("door_dside_f", "door_pside_f", 0, 1., false),
+            ("door_dside_f", "taillight_l", 0, 6., false),
+            ("chassis", "badges", 0, 6., false),
+        ] {
+            let mut d = car(&[(0, 0, [0.; 3], 0.1, 0.02), (1, number, [1.; 3], 0.1, 0.02)]).drawable;
+            let bones = &mut d.skeleton.as_mut().unwrap().bones;
+            bones[0].name = bone.into();
+            bones[1].name = shared.into();
+            d.shaders[0].params.push(ShaderParam {
+                name: Some("matDiffuseColor".into()),
+                value: Value::Nd(NdArray::from_f32(vec![4], &[2., slot, slot, 0.])),
+                ..Default::default()
+            });
+            tint_door_lights(&mut d, [255, 0, 128]);
+            assert_eq!(own_colour(&d.shaders[0]).is_some(), tinted);
+        }
     }
 
     #[test]

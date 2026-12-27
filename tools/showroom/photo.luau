@@ -269,7 +269,8 @@ if action == "pose" then
     -- transform. Relight only after the new heading has been acknowledged.
     headlights(false)
     if kind == "car" then
-        call("VEHICLE::SET_VEHICLE_ENGINE_ON","h,b,b,b->",car,interior,true,false)
+        -- The instrument and door backlights follow engine power, even with forced headlights.
+        call("VEHICLE::SET_VEHICLE_ENGINE_ON","h,b,b,b->",car,interior or (night and openDoors),true,false)
     end
     if kind == "car" then
         call("ENTITY::SET_ENTITY_HEADING","h,f32->",car,heading)
