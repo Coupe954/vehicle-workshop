@@ -422,7 +422,7 @@ fn stage_donor_wheels(
     Ok(())
 }
 
-fn publish(moves: &[(PathBuf, PathBuf)]) -> Result<()> {
+pub(super) fn publish(moves: &[(PathBuf, PathBuf)]) -> Result<()> {
     for (i, (from, to)) in moves.iter().enumerate() {
         let op = || -> Result<()> {
             if to.try_exists()? {

@@ -172,13 +172,17 @@ fn same_file(src: &Path, dest: &Path) -> bool {
 }
 
 #[tauri::command]
-pub(super) fn install_plugin(
+pub(super) async fn install_plugin(
     app: tauri::AppHandle,
     folder: PathBuf,
     plugin: Plugin,
     replace: bool,
 ) -> Result<()> {
-    install(&data(&app)?, &folder, plugin, replace)
+    let dir = data(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = updates::install_lock()?;
+        install(&dir, &folder, plugin, replace)
+    }).await.map_err(err)?
 }
 
 fn install(dir: &Path, folder: &Path, plugin: Plugin, replace: bool) -> Result<()> {
@@ -186,7 +190,11 @@ fn install(dir: &Path, folder: &Path, plugin: Plugin, replace: bool) -> Result<(
         return Err("Runner folder changed. Check setup again.".into());
     }
     launcher::ensure_game_closed().map_err(err)?;
-    copy_plugin(&plugin.source()?, folder, plugin, replace)
+    copy_plugin(&plugin.source()?, folder, plugin, replace)?;
+    if plugin == Plugin::Browser {
+        super::converter::arrivals(dir, &launcher::vehicles(folder).map_err(err)?)?;
+    }
+    Ok(())
 }
 
 fn copy_plugin(source: &Path, folder: &Path, plugin: Plugin, replace: bool) -> Result<()> {
@@ -218,6 +226,21 @@ fn copy_plugin(source: &Path, folder: &Path, plugin: Plugin, replace: bool) -> R
         stage.persist_noclobber(dest).map_err(err)?;
     }
     Ok(())
+}
+
+// Only the selected VISE runner can receive executable plugins. A package
+// operation has already succeeded by this point, so report setup separately.
+pub(super) fn vehicle_plugins(dir: &Path, root: &Path, vehicle: Option<&str>) -> Option<String> {
+    let mut messages = vec![];
+    if target(dir).as_deref() == Some(root) {
+        let result = runner(dir).ok_or_else(|| "Choose your VISE runner.".to_string())
+            .and_then(|folder| install(dir, &folder, Plugin::Browser, false));
+        if let Err(e) = result {
+            messages.push(format!("Vehicle installation succeeded. {e} Check Settings → Open setup → Workshop menu."));
+        }
+    }
+    messages.extend(flight_plugin(dir, root, vehicle));
+    (!messages.is_empty()).then(|| messages.join("\n"))
 }
 
 // This marker is only emitted for packages with both flight modes. The shared
@@ -329,11 +352,17 @@ pub(super) async fn install_vise(app: tauri::AppHandle, folder: PathBuf, upgrade
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = updates::install_lock()?;
         download_install(&dir, &folder, upgrade.as_ref())?;
-        if upgrade.is_some() {
-            return Ok(());
+        if upgrade.is_none() {
+            install(&dir, &folder, Plugin::Vtol, false)
+                .map_err(|e| format!("VISE installed, but the VTOL switch could not be installed. {e}"))?;
         }
-        install(&dir, &folder, Plugin::Vtol, false)
-            .map_err(|e| format!("VISE installed, but the VTOL switch could not be installed. {e}"))
+        // Preserve the user's menu selection and any independently installed ASI on upgrade.
+        if upgrade.is_none() || (folder.join("plugins/vise-menu.asi").is_file()
+            && Plugin::Browser.state(Some(&folder)) != PluginState::Different) {
+            install(&dir, &folder, Plugin::Browser, false)
+                .map_err(|e| format!("VISE installed. Check the Workshop menu in setup. {e}"))?;
+        }
+        Ok(())
     })
     .await
     .map_err(err)?
@@ -487,6 +516,55 @@ mod tests {
             assert!(flight_plugin(dir, &root, name).unwrap().contains("differs"));
         }
         assert!(!dir.join("plugins/workshop-vtol.asi").exists());
+    }
+
+    #[test]
+    #[ignore = "requires extracted WORKSHOP_BUILD and WORKSHOP_TEST_VEHICLE with the game closed"]
+    fn portable_menu_and_arrivals() {
+        const TEST: &str = "setup::tests::portable_menu_and_arrivals";
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        if let Some(build) = std::env::var_os("WORKSHOP_BUILD") {
+            let build = PathBuf::from(build);
+            fs::create_dir(dir.join("rageconv")).unwrap();
+            for file in ["rageconv.exe", "rageconv/workshop-browser.asi"] {
+                fs::copy(build.join(file), dir.join(file)).unwrap();
+            }
+            let exe = dir.join("vehicle-workshop.exe");
+            fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+            assert!(Command::new(exe).env_remove("WORKSHOP_BUILD")
+                .args(["--ignored", "--exact", TEST, "--nocapture"]).status().unwrap().success());
+            return;
+        }
+        let runner = dir.join("test runner");
+        fs::create_dir_all(runner.join("plugins")).unwrap();
+        fs::write(dir.join("runner-path.txt"), runner.to_str().unwrap()).unwrap();
+        for f in ["vodka.exe", "vise_core.dll", "plugins/vise-vfs.asi", "plugins/vise-menu.asi"] {
+            fs::write(runner.join(f), b"fixture").unwrap();
+        }
+        let root = target(dir).unwrap();
+        let model = PathBuf::from(std::env::var_os("WORKSHOP_TEST_VEHICLE").unwrap());
+        let name = model.file_name().unwrap().to_str().unwrap();
+        fs::create_dir_all(root.join(name).join("addon")).unwrap();
+        for file in ["rvr-package.ini".to_string(), format!("addon/{name}.zft")] {
+            fs::copy(model.join(&file), root.join(name).join(file)).unwrap();
+        }
+        let dest = runner.join("plugins/workshop-browser.asi");
+        assert!(vehicle_plugins(dir, &dir.join("other"), Some(name)).is_none());
+        assert!(!dest.exists());
+        assert_eq!(vehicle_plugins(dir, &root, Some(name)), None);
+        assert!(same_file(&Plugin::Browser.source().unwrap(), &dest));
+        let addon = runner.join("mods/stream/workshop-arrivals/addon");
+        assert_eq!(fs::read_dir(&addon).unwrap().count(), 14);
+        let bolt = addon.join("vw_forked_lightning.zdr");
+        fs::remove_file(&bolt).unwrap();
+        assert_eq!(vehicle_plugins(dir, &root, None), None);
+        assert!(bolt.is_file());
+        fs::write(&dest, b"custom").unwrap();
+        assert!(vehicle_plugins(dir, &root, Some(name)).unwrap().contains("different"));
+        assert_eq!(fs::read(&dest).unwrap(), b"custom");
+        install(dir, &runner, Plugin::Browser, true).unwrap();
+        assert!(same_file(&Plugin::Browser.source().unwrap(), &dest));
     }
 
     #[test]

@@ -341,7 +341,7 @@ function Workshop(){
     void run(label,async()=>{
       try{
         if(command)await invoke(command,{folder:data?.runner,plugin,replace:plugin&&data?.[plugin]==="different"})
-        if(plugin==="vtol")setPluginWarning("")
+        if(plugin) setPluginWarning("")
       }finally{await refresh()}
     },setSetupError)
   }
@@ -445,8 +445,8 @@ function Workshop(){
     const {donor,tune,...other}=change??{}
     const warning=await invoke<string|null>("change_package",{root,name,action,progress,...other,
       tune:tune?{...tune,donor:donor??undefined}:undefined,wheelWidthPct:readWheelWidthPct()})
-    if(warning)setPluginWarning(warning)
     if(action==="prepare")return
+    setPluginWarning(warning??"")
     try{
       if(action==="install"||action==="rebuild")localStorage.setItem(installKey(root,name),String(Date.now()))
       else localStorage.removeItem(installKey(root,name))
@@ -493,7 +493,6 @@ function Workshop(){
     state.cars=combineVehicles(state.cars,state.root)
     if(request!==scanRevision.current)return state
     setNames(Object.fromEntries(state.cars.map(c=>[nameKey(c),localStorage.getItem(nameKey(c))??localStorage.getItem("workshop.name.package."+c.name)??""])))
-    if(state.vtol==="installed")setPluginWarning("")
     setData(state)
     return state
   }
@@ -974,7 +973,7 @@ function Workshop(){
           const result=await invoke<[number,string|null]|null>("install_collection",{root:data.root})
           if(result!==null){
             const [count,warning]=result
-            if(warning)setPluginWarning(warning)
+            setPluginWarning(warning??"")
             const current=await refresh()
             if(current.root!==data.root||current.cars.filter(c=>c.installed).length<count)throw new Error(t("settings.collection.verifyError"))
             setCollection(t("settings.collection.installedResult", { count, suffix: warning?"":t("settings.collection.startNormally") }))

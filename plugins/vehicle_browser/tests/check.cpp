@@ -6,6 +6,21 @@ using namespace workshop;
 
 void fixtures() {
     Fixture f;
+    SetEnvironmentVariableW(L"LARP_PROMPTS",nullptr);
+    SetEnvironmentVariableW(L"LARP_MNK_BINDINGS",nullptr);
+    CHECK(promptStyle(f.root)==PromptStyle::Auto);
+    std::ofstream(f.root/"bindings.ini")<<"Prompts = playstation\n";
+    CHECK(promptStyle(f.root)==PromptStyle::PlayStation);
+    auto overridePath=f.root/"keys.ini";
+    std::ofstream(overridePath)<<"prompts=KB # Test\n";
+    SetEnvironmentVariableW(L"LARP_MNK_BINDINGS",overridePath.c_str());
+    CHECK(promptStyle(f.root)==PromptStyle::Keys);
+    SetEnvironmentVariableW(L"LARP_PROMPTS",L"xbox");
+    CHECK(promptStyle(f.root)==PromptStyle::Xbox);
+    SetEnvironmentVariableW(L"LARP_PROMPTS",L"auto");
+    CHECK(promptStyle(f.root)==PromptStyle::Auto);
+    SetEnvironmentVariableW(L"LARP_PROMPTS",nullptr);
+    SetEnvironmentVariableW(L"LARP_MNK_BINDINGS",nullptr);
     CHECK(locate(f.root / "plugins/workshop-browser.asi").runner == f.root);
     CHECK(locate(f.root / "plugins/.vise-hot/workshop-browser.5.123.asi").runner == f.root);
     Sources s{f.root, f.root / "imports", f.root / "moved"};
@@ -58,10 +73,11 @@ int wmain(int argc, wchar_t** argv) try {
     if (argc == 1) {
         fixtures();
     } else {
-        CHECK(argc == 2 || argc == 3);
+        CHECK(argc >= 2 && argc <= 4);
         auto s = locate(fs::path(argv[1]) / "plugins/workshop-browser.asi");
         s.fallback.clear();
-        if (argc == 3) s.imports = argv[2];
+        if (argc >= 3) s.imports = argv[2];
+        if (argc == 4) s.fallback = argv[3];
         const auto ids = discover(s.runner);
         size_t ok = 0;
         for (const auto& id : ids) {
