@@ -16,10 +16,36 @@ mod vehicle_labels;
 pub const SUSPECT_EXE: &str = "victory-suspect.exe";
 const RUNNERS: &[&str] = &["vodka.exe", "vodka-continued.exe", SUSPECT_EXE, "darner.exe"];
 const LARP_RUNNERS: &[&str] = &["larp.exe", "larp-znver5.exe"];
+// Coroq was called Kelvaroq. Both load VISE as a script hook from a folder of its own.
+const COROQ_RUNNERS: &[&str] = &["coroq-engine.exe", "kelvaroq-engine.exe"];
+const COROQ_HOOK: &str = "vise_kelvaroq_hook.dll";
+
+fn has_runner(folder: &Path) -> bool {
+    RUNNERS.iter().chain(LARP_RUNNERS).any(|exe| folder.join(exe).is_file())
+}
 
 pub(super) fn valid_runner(folder: &Path) -> bool {
-    folder.is_absolute()
-        && RUNNERS.iter().chain(LARP_RUNNERS).any(|exe| folder.join(exe).is_file())
+    folder.is_absolute() && (has_runner(folder) || coroq_hook(folder))
+}
+
+/// The folder VISE runs from as a Coroq script hook. It holds no runner of its own.
+pub(super) fn coroq_hook(folder: &Path) -> bool {
+    !has_runner(folder) && folder.join(COROQ_HOOK).is_file()
+}
+
+/// The Coroq program folder. The engine sits in its `native` subfolder.
+pub(super) fn coroq(folder: &Path) -> bool {
+    COROQ_RUNNERS.iter().any(|exe| folder.join("native").join(exe).is_file())
+}
+
+// Coroq keeps the absolute path of each script hook in its settings.
+fn coroq_vise(settings: &Path) -> Option<PathBuf> {
+    json(settings).ok()?["scriptHooks"]
+        .as_array()?
+        .iter()
+        .filter_map(|hook| Path::new(hook.as_str()?).parent())
+        .find(|folder| folder.is_absolute() && coroq_hook(folder))
+        .map(Path::to_owned)
 }
 
 // LarpMoreBetter has a separate launcher. VISE and its stream live beside the game runtime.
@@ -32,6 +58,10 @@ pub(super) fn runner_folder(folder: &Path) -> Option<PathBuf> {
         if LARP_RUNNERS.iter().any(|exe| bin.join(exe).is_file()) {
             return Some(bin);
         }
+    }
+    if coroq(folder) {
+        let name = if folder.join("native").join(COROQ_RUNNERS[0]).is_file() { "Coroq" } else { "Kelvaroq" };
+        return coroq_vise(&PathBuf::from(std::env::var_os("APPDATA")?).join(name).join("settings"));
     }
     valid_runner(folder).then(|| folder.to_owned())
 }
@@ -345,7 +375,7 @@ pub fn install(src: &Path, root: &Path) -> io::Result<usize> {
 }
 #[cfg(any(windows, test))]
 fn runner_process(name: &str) -> bool {
-    RUNNERS.iter().chain(LARP_RUNNERS)
+    RUNNERS.iter().chain(LARP_RUNNERS).chain(COROQ_RUNNERS)
         .any(|exe| name.eq_ignore_ascii_case(exe))
 }
 
@@ -472,7 +502,7 @@ mod tests {
     fn only_game_runners_block_installation() {
         for name in [
             "vodka.exe", "VODKA.EXE", "Vodka-Continued.EXE", "VIctory-Suspect.exe",
-            "Darner.exe", "larp.exe", "LARP-ZNVER5.EXE",
+            "Darner.exe", "larp.exe", "LARP-ZNVER5.EXE", "Coroq-Engine.exe", "kelvaroq-engine.exe",
         ] {
             assert!(runner_process(name), "{name}");
         }
@@ -482,11 +512,42 @@ mod tests {
             "vodka-continued-helper.exe",
             "larp-launcher.exe",
             "larp-helper.exe",
+            "Coroq.exe",
+            "coroq-desktop.exe",
+            "coroq-watch.exe",
             "VIctory-Suspect-Launcher.exe",
             "victory-suspect-helper.exe",
         ] {
             assert!(!runner_process(name), "{name}");
         }
+    }
+
+    #[test]
+    fn coroq_uses_the_vise_folder_from_its_script_hooks() {
+        let t = tempfile::tempdir().unwrap();
+        let settings = t.path().join("settings");
+        let vise = t.path().join("VISE-Hook");
+        let other = t.path().join("other");
+        let hooks = |list: &[PathBuf]| {
+            fs::write(&settings, serde_json::json!({"scriptHooks":list}).to_string()).unwrap()
+        };
+        assert!(coroq_vise(&settings).is_none());
+        hooks(&[other.join("shvi_core.dll"), vise.join(COROQ_HOOK)]);
+        assert!(coroq_vise(&settings).is_none());
+        for folder in [&vise, &other] {
+            fs::create_dir(folder).unwrap();
+        }
+        fs::write(other.join("shvi_core.dll"), "").unwrap();
+        fs::write(vise.join(COROQ_HOOK), "").unwrap();
+        assert_eq!(coroq_vise(&settings).as_ref(), Some(&vise));
+        assert_eq!(runner_folder(&vise).as_ref(), Some(&vise));
+        hooks(&[other.join("shvi_core.dll")]);
+        assert!(coroq_vise(&settings).is_none());
+        fs::write(&settings, r#"{"scriptHooks":null}"#).unwrap();
+        assert!(coroq_vise(&settings).is_none());
+        // A stray hook beside another runner does not make it a Coroq folder.
+        fs::write(vise.join("vodka.exe"), "").unwrap();
+        assert!(valid_runner(&vise) && !coroq_hook(&vise));
     }
 
     #[test]
