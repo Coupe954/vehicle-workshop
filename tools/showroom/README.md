@@ -10,6 +10,19 @@ Leave the terminal open. A standard run finishes on the front three-quarter view
 
 The car gets six standard views including a straight rear shot and a driver's view. The camera uses the steering wheel and driver seat bones where available. The engine runs during interior shots to light the gauges. The script suppresses pedestrian spawning, sweeps a 45 m radius before turns and captures, and repeats the cleanup while the camera is active. It preserves the player and hides protected mission and scenario pedestrians.
 
+## Pop-up headlights
+
+With VODKA closed, use `-PopupDemo` for an off, on, off cycle at midnight. It defaults to the NSX. Supply a single Workshop model with a supported pop-up rig to test another car.
+
+    .\tools\showroom\launch.ps1 -PopupDemo
+    .\tools\showroom\launch.ps1 -PopupDemo -PhotoModel 70zr1_gta5
+    .\tools\showroom\launch.ps1 -PopupDemo -PhotoModel tsup3_gta5
+    .\tools\showroom\launch.ps1 -PopupDemo -PhotoModel ruiner_gta5
+
+The demo uses the installed package or its parked Workshop copy. If the package is missing or predates pop-up support, the demo runs the release converter on a private copy of the original import. It leaves the normal installation alone.
+
+The demo seats a hidden driver and switches the lights. Workshop's installed controller animates the lamps. The demo checks both lamps during opening and closing. Look in `work/showroom-photos/night/<model>/<timestamp>/` for five frames of the cycle and `popup.json` with both lamp heights in metres relative to the car. Cars with paired hinges also get a high-beam shot (`03b-high.png`) to check the inner lamps. For standard driverless photos, the booth poses either actuator directly. Packages marked `popup_headlights = door_dside_r` use the rear-left hinge and exclude it from passenger-door shots. Packages marked `popup_headlights = true` use a generated animation clip.
+
 ## Choose shots
 
 For a quick lighting check, run this from the repository root in PowerShell with VODKA closed.

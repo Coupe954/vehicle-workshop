@@ -61,7 +61,22 @@ fn template(path: &Path, name: &str, layouts: &BTreeMap<String, Layout>) -> Resu
 fn verified(path: &Path, name: &str, layouts: &BTreeMap<String, Layout>) -> Result<String> {
     let t = template(path, name, layouts)?;
     let raw = fs::read_to_string(path.join("rvr-package.ini"))?;
-    let mut checked = 0;
+    let convertible = has_convertible_roof(&raw);
+    let mut expected = vec![
+        format!("{name}.zft"),
+        format!("{name}_hi.zft"),
+        format!("{name}_mid.zft"),
+        format!("{name}_vehicleinfostr.zmt"),
+    ];
+    if path.join(GROUND).is_file() {
+        expected.push(format!("{name}_handlinginfo.zmt"));
+    }
+    if convertible || popups::enabled(&raw) {
+        if !layouts[&t].group.starts_with("cars_") {
+            return Err("Vehicle animation requires a car".into());
+        }
+        expected.push(format!("va_{name}.zcd"));
+    }
     for line in raw
         .lines()
         .skip_while(|l| l.trim() != "[files]")
@@ -73,29 +88,40 @@ fn verified(path: &Path, name: &str, layouts: &BTreeMap<String, Layout>) -> Resu
         }
         let (file, hash) = line.split_once('=').ok_or("Malformed package manifest")?;
         let file = file.trim();
-        if ![
-            ".zft",
-            "_hi.zft",
-            "_mid.zft",
-            "_vehicleinfostr.zmt",
-            "_handlinginfo.zmt",
-        ]
-        .iter()
-        .any(|suffix| file == format!("{name}{suffix}"))
-        {
-            return Err("Invalid package filename".into());
-        }
+        let index = expected
+            .iter()
+            .position(|s| s == file)
+            .ok_or("Invalid package filename")?;
+        expected.swap_remove(index);
         let entry = path.join("addon").join(file);
         plain(&entry)?;
-        if digest(&fs::read(entry)?) != hash.trim() {
+        let data = fs::read(entry)?;
+        if digest(&data) != hash.trim() {
             return Err(format!("Package checksum mismatch for {file}").into());
         }
-        checked += 1;
+        if let Some(dict) = file.strip_suffix(".zcd") {
+            verify_roof_dictionary(&data, dict)?;
+        }
     }
-    if checked != 4 + path.join(GROUND).is_file() as usize {
+    if !expected.is_empty() {
         return Err("Incomplete file manifest".into());
     }
     Ok(t)
+}
+// RAGE indexes clips by both the dictionary and clip hashes. Renaming a
+// streamed file alone can leave the controller waiting forever in state 1.
+fn verify_roof_dictionary(data: &[u8], dict: &str) -> Result<()> {
+    const DICT_HASH: usize = 16 + 0x68; // RSC8 header + crClipDictionary
+    if !data.starts_with(b"RSC8") || data.len() < DICT_HASH + 4 || u(data, DICT_HASH) != j(dict) {
+        return Err(format!("Expected an animation compiled for {dict}.zcd").into());
+    }
+    Ok(())
+}
+fn has_convertible_roof(ini: &str) -> bool {
+    ini.lines()
+        .take_while(|l| l.trim() != "[files]")
+        .filter_map(|l| l.split_once('='))
+        .any(|(k, v)| k.trim() == "roof" && v.trim() == "convertible")
 }
 fn snapshot(
     root: &Path,
@@ -172,6 +198,8 @@ fn generate(
     let mut private_families = Vec::new();
     let mut aircraft = false;
     let mut rhd = std::collections::BTreeSet::new();
+    let mut popup_models = Vec::new();
+    let mut clean_models = Vec::new();
     let mut report =
         json!({"templates":models,"records":{},"addons":models.keys().collect::<Vec<_>>()});
     let mut labels = vehicle_labels::Labels::new();
@@ -266,9 +294,30 @@ fn generate(
             }
         }
         if car {
+            report["records"][n]["clean_spawn"] = json!(true);
+            clean_models.push(n.as_str());
             let fixed = option("roof", "fixed");
-            d.set_car_flags(n, fixed)?;
-            if fixed {
+            let convertible = has_convertible_roof(&ini);
+            let popup = popups::enabled(&ini);
+            if popup && (!(fixed || option("roof", "open")) || convertible) {
+                return Err("Pop-up headlights need an unused roof controller".into());
+            }
+            d.set_car_flags(n, fixed || convertible)?;
+            if convertible || popup {
+                let dictionary = format!("va_{n}");
+                d.set_convertible(n, &dictionary)?;
+            }
+            let door = popups::door(&ini);
+            if popup && door {
+                return Err("Conflicting headlight controllers".into());
+            }
+            if popup || door {
+                report["records"][n]["popup_headlights"] = json!(true);
+                popup_models.push((n.as_str(), door));
+            }
+            if convertible {
+                report["records"][n]["roof"] = json!("convertible");
+            } else if fixed {
                 report["records"][n]["roof"] = json!("fixed");
             }
             if let Some(axles) = wheels::from_manifest(&ini)? {
@@ -279,6 +328,16 @@ fn generate(
         if !lamps.positions.is_empty() {
             report["records"][n]["lamp_positions"] = json!(lamps.positions);
         }
+    }
+    if !clean_models.is_empty() {
+        let script = vehicle_scripts::clean_spawn(&clean_models)?;
+        report[vehicle_scripts::CLEAN_DIGEST] = json!(digest(script.as_bytes()));
+        fs::write(stage.join(vehicle_scripts::CLEAN_SCRIPT), script)?;
+    }
+    if !popup_models.is_empty() {
+        let script = popups::controller(&popup_models)?;
+        report["popup_script_sha256"] = json!(digest(script.as_bytes()));
+        fs::write(stage.join(popups::SCRIPT), script)?;
     }
     if aircraft || !rhd.is_empty() {
         let streams = transport::overlays(vi, aircraft, &rhd)?;
@@ -435,16 +494,40 @@ fn reuse_package(old: &Path, src: &Path, base: &str, rebuild: bool) -> Result<bo
 }
 
 fn stamp(src: &Path) -> Result<String> {
-    stamp_with(src, &tuning::load(src)?, plate::load(&src.join(plate::FILE))?.as_ref(), &Identifier::current(src)?)
+    stamp_with(
+        src,
+        &tuning::load(src)?,
+        plate::load(&src.join(plate::FILE))?.as_ref(),
+        &Identifier::current(src)?,
+        &mods::load_selection(&src.join(mods::FILE))?,
+        wheels::choice(src)?,
+        saved_paint(src)?,
+    )
 }
 
-fn stamp_with(src: &Path, tune: &Settings, design: Option<&plate::Plate>, id: &Identifier) -> Result<String> {
+fn saved_paint(src: &Path) -> Result<PaintChoice> {
+    let file = src.join(paint_choice::FILE);
+    if file.try_exists()? {
+        plain(&file)?;
+    }
+    Ok(PaintChoice::load(src)?)
+}
+
+fn stamp_with(
+    src: &Path,
+    tune: &Settings,
+    design: Option<&plate::Plate>,
+    id: &Identifier,
+    selected_mods: &mods::Selection,
+    wheel_choice: wheels::Wheels,
+    paint: PaintChoice,
+) -> Result<String> {
     let mut files = vec![std::env::current_exe()?];
     for f in fs::read_dir(src)? {
         let p = f?.path();
         if matches!(
             p.extension().and_then(|s| s.to_str()),
-            Some("yft" | "ytd" | "meta" | "awc" | "rel")
+            Some("yft" | "ytd" | "ycd" | "meta" | "awc" | "rel")
         ) {
             plain(&p)?;
             files.push(p)
@@ -473,12 +556,20 @@ fn stamp_with(src: &Path, tune: &Settings, design: Option<&plate::Plate>, id: &I
         hash.update(identifier::FILE.as_bytes());
         hash.update(serde_json::to_vec(id)?);
     }
+    if !selected_mods.is_empty() {
+        hash.update(mods::FILE.as_bytes());
+        hash.update(serde_json::to_vec(selected_mods)?);
+    }
+    if paint != PaintChoice::Original {
+        hash.update(paint_choice::FILE.as_bytes());
+        hash.update(paint.text().as_bytes());
+    }
     let width_scale = wheels::width_scale();
     if (width_scale - 1.0).abs() > f64::EPSILON {
         hash.update(b"wheel_width_scale");
         hash.update(width_scale.to_bits().to_le_bytes());
     }
-    if wheels::choice(src)? == wheels::Wheels::Stock {
+    if wheel_choice == wheels::Wheels::Stock {
         hash.update(wheels::CHOICE.as_bytes());
     }
     Ok(digest(&hash.finalize()))
@@ -514,6 +605,37 @@ fn stage_plate(src: &Path, temp: &Path, plate: Option<&plate::Plate>, moves: &mu
 
 // Include the script in the same rollback as the vehicle registration.
 // Refuse to overwrite a foreign script even if it has the same filename.
+fn stage_controllers(mods: &Path, stage: &Path, before: &Value, moves: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
+    for (file, key) in [
+        (popups::SCRIPT, "popup_script_sha256"),
+        (vehicle_scripts::CLEAN_SCRIPT, vehicle_scripts::CLEAN_DIGEST),
+    ] {
+        stage_controller(mods, stage, file, before.get(key), moves)?;
+    }
+    Ok(())
+}
+
+fn stage_controller(mods: &Path, stage: &Path, file: &str, previous: Option<&Value>, moves: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
+    let next = stage.join(file);
+    if previous.is_none() && !next.exists() {
+        return Ok(());
+    }
+    let scripts = mods.parent().ok_or("Missing VISE folder")?.join("scripts");
+    dir(&scripts)?;
+    let live = scripts.join(file);
+    if live.try_exists()? {
+        plain(&live)?;
+        if previous.and_then(Value::as_str) != Some(digest(&fs::read(&live)?).as_str()) {
+            return Err(format!("{file} changed outside Workshop").into());
+        }
+        moves.push((live.clone(), stage.join(format!("previous-{file}"))));
+    }
+    if next.exists() {
+        moves.push((next, live));
+    }
+    Ok(())
+}
+
 fn stage_labels(mods: &Path, stage: &Path, before: &Value, moves: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
     let next = stage.join(vehicle_labels::SCRIPT);
     let previous = before.get("vehicle_labels");
@@ -552,6 +674,48 @@ fn stage_identifier(src: &Path, temp: &Path, id: &Identifier, moves: &mut Vec<(P
     Ok(())
 }
 
+fn stage_mods(src: &Path, temp: &Path, selected: &mods::Selection, moves: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
+    let file = src.join(mods::FILE);
+    if file.exists() {
+        plain(&file)?;
+        moves.push((file.clone(), temp.join("prior-mods")));
+    }
+    if !selected.is_empty() {
+        let staged = temp.join("new-mods");
+        fs::write(&staged, serde_json::to_vec(selected)?)?;
+        moves.push((staged, file));
+    }
+    Ok(())
+}
+
+fn stage_wheels(src: &Path, temp: &Path, choice: wheels::Wheels, moves: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
+    let file = src.join(wheels::CHOICE);
+    if file.exists() {
+        plain(&file)?;
+        moves.push((file.clone(), temp.join("prior-wheels")));
+    }
+    if choice == wheels::Wheels::Stock {
+        let staged = temp.join("new-wheels");
+        fs::write(&staged, br#"{"wheels":"stock"}"#)?;
+        moves.push((staged, file));
+    }
+    Ok(())
+}
+
+fn stage_paint(src: &Path, temp: &Path, paint: PaintChoice, moves: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
+    let file = src.join(paint_choice::FILE);
+    if file.try_exists()? {
+        plain(&file)?;
+        moves.push((file.clone(), temp.join("prior-paint")));
+    }
+    if paint != PaintChoice::Original {
+        let staged = temp.join("new-paint");
+        fs::write(&staged, paint.json())?;
+        moves.push((staged, file));
+    }
+    Ok(())
+}
+
 fn prepare(
     vi: &Path,
     src: &Path,
@@ -562,6 +726,9 @@ fn prepare(
     edits: Option<&Settings>,
     design: Option<&plate::Change>,
     identifier: Option<&Identifier>,
+    mod_edits: Option<&mods::Selection>,
+    wheel_edit: Option<wheels::Wheels>,
+    paint: Option<PaintChoice>,
 ) -> Result<PathBuf> {
     plain(src)?;
     let saved = tuning::load(src)?;
@@ -570,7 +737,13 @@ fn prepare(
     let active = design.map_or(saved_plate.as_ref(), plate::Change::design);
     let saved_id = Identifier::current(src)?;
     let id = identifier.unwrap_or(&saved_id);
-    let key = stamp_with(src, tune, active, id)?;
+    let saved_mods = mods::load_selection(&src.join(mods::FILE))?;
+    let selected_mods = mod_edits.unwrap_or(&saved_mods);
+    let saved_wheels = wheels::choice(src)?;
+    let active_wheels = wheel_edit.unwrap_or(saved_wheels);
+    let prior_paint = saved_paint(src)?;
+    let colours = paint.unwrap_or(prior_paint);
+    let key = stamp_with(src, tune, active, id, selected_mods, active_wheels, colours)?;
     let ready = cache.join("rust-ready");
     if !force
         && fs::read_to_string(ready.join("rvr-source.txt")).is_ok_and(|s| s == key)
@@ -580,14 +753,17 @@ fn prepare(
         return Ok(ready);
     }
     let temp = tempfile::tempdir_in(cache)?;
-    let folder = vehicle::build(vi, src, name, temp.path(), layouts, tune, active)?;
+    let folder = vehicle::build(vi, src, name, temp.path(), layouts, tune, active, selected_mods, active_wheels, colours)?;
     native_audio::prepare(src, &folder)?;
     if *id != Identifier::default() {
         fs::write(folder.join(identifier::PACKAGE), serde_json::to_vec(id)?)?;
     }
-    if stamp_with(src, tune, active, id)? != key || tuning::load(src)? != saved
+    if stamp_with(src, tune, active, id, selected_mods, active_wheels, colours)? != key || tuning::load(src)? != saved
+        || saved_paint(src)? != prior_paint
         || Identifier::current(src)? != saved_id
-        || plate::load(&src.join(plate::FILE))? != saved_plate {
+        || plate::load(&src.join(plate::FILE))? != saved_plate
+        || mods::load_selection(&src.join(mods::FILE))? != saved_mods
+        || wheels::choice(src)? != saved_wheels {
         return Err("Source changed during conversion".into());
     }
     fs::write(folder.join("rvr-source.txt"), key)?;
@@ -630,6 +806,9 @@ pub fn change(
     edits: Option<&Settings>,
     design: Option<&plate::Change>,
     identifier: Option<&Identifier>,
+    mod_edits: Option<&mods::Selection>,
+    wheel_edit: Option<wheels::Wheels>,
+    paint: Option<PaintChoice>,
 ) -> Result<()> {
     let base = name
         .strip_suffix("_gta5")
@@ -663,8 +842,8 @@ pub fn change(
             });
         }
         dir(&cache)?;
-        let changed = edits.is_some() || design.is_some() || identifier.is_some();
-        prepare(vi, &src, name, &cache, layouts, changed, edits, design, identifier)?;
+        let changed = edits.is_some() || design.is_some() || identifier.is_some() || mod_edits.is_some() || wheel_edit.is_some() || paint.is_some();
+        prepare(vi, &src, name, &cache, layouts, changed, edits, design, identifier, mod_edits, wheel_edit, paint)?;
         if changed {
             let temp = tempfile::tempdir_in(app)?;
             let mut moves = vec![];
@@ -676,6 +855,15 @@ pub fn change(
             }
             if let Some(id) = identifier {
                 stage_identifier(&src, temp.path(), id, &mut moves)?;
+            }
+            if let Some(selected) = mod_edits {
+                stage_mods(&src, temp.path(), selected, &mut moves)?;
+            }
+            if let Some(choice) = wheel_edit {
+                stage_wheels(&src, temp.path(), choice, &mut moves)?;
+            }
+            if let Some(paint) = paint {
+                stage_paint(&src, temp.path(), paint, &mut moves)?;
             }
             publish(&moves)?;
         }
@@ -792,7 +980,7 @@ pub fn change(
             }
             plain(library)?;
             dir(&cache)?;
-            let ready = prepare(vi, &src, name, &cache, layouts, rebuild, edits, design, identifier)?;
+            let ready = prepare(vi, &src, name, &cache, layouts, rebuild, edits, design, identifier, mod_edits, wheel_edit, paint)?;
             if let Some(tune) = edits {
                 stage_tune(&src, trash.path(), tune, &mut moves)?;
             }
@@ -801,6 +989,15 @@ pub fn change(
             }
             if let Some(id) = identifier {
                 stage_identifier(&src, trash.path(), id, &mut moves)?;
+            }
+            if let Some(selected) = mod_edits {
+                stage_mods(&src, trash.path(), selected, &mut moves)?;
+            }
+            if let Some(choice) = wheel_edit {
+                stage_wheels(&src, trash.path(), choice, &mut moves)?;
+            }
+            if let Some(paint) = paint {
+                stage_paint(&src, trash.path(), paint, &mut moves)?;
             }
             let dst = stage.join("vehicle");
             fs::create_dir_all(dst.join("addon"))?;
@@ -877,6 +1074,7 @@ pub fn change(
     }
     native_audio::stage(mods, stage, &before.1, &mut moves)?;
     stage_labels(mods, stage, &before.1, &mut moves)?;
+    stage_controllers(mods, stage, &before.1, &mut moves)?;
     for file in [MASTER, REPORT] {
         if !before.1.is_null() {
             moves.push((generated.join(file), stage.join(format!("old-{file}"))))
@@ -891,6 +1089,41 @@ pub fn change(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn popups_publish_and_retire_only_owned_scripts() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mods = temp.path().join("mods");
+        let stage = temp.path().join("stage");
+        let live = temp.path().join("scripts").join(popups::SCRIPT);
+        fs::create_dir(&mods)?;
+        fs::create_dir(&stage)?;
+        fs::write(stage.join(popups::SCRIPT), popups::SOURCE)?;
+        let mut moves = Vec::new();
+        stage_controllers(&mods, &stage, &Value::Null, &mut moves)?;
+        publish(&moves)?;
+        assert_eq!(fs::read_to_string(&live)?, popups::SOURCE);
+        let report = json!({"popup_script_sha256": digest(popups::SOURCE.as_bytes())});
+        moves.clear();
+        assert!(stage_controllers(&mods, &stage, &Value::Null, &mut moves).is_ok());
+        assert!(moves.is_empty());
+        fs::write(&live, "custom")?;
+        assert!(stage_controllers(&mods, &stage, &report, &mut moves).is_err());
+        assert!(moves.is_empty());
+        fs::write(&live, popups::SOURCE)?;
+        stage_controllers(&mods, &stage, &report, &mut moves)?;
+        publish(&moves)?;
+        assert!(!live.exists());
+        Ok(())
+    }
+    #[test]
+    fn roof_dictionary_must_match_the_streamed_name() {
+        let mut header = [0u8; 124];
+        header[..4].copy_from_slice(b"RSC8");
+        header[120..].copy_from_slice(&j("va_c8c").to_le_bytes());
+        assert!(verify_roof_dictionary(&header, "va_c8c").is_ok());
+        assert!(verify_roof_dictionary(&header, "va_c8c_gta5").is_err());
+        assert!(verify_roof_dictionary(&header[..123], "va_c8c").is_err());
+    }
     #[test]
     fn replacement_preserves_only_explicit_native_wheel_choice() -> Result<()> {
         let old = tempfile::tempdir()?;
@@ -910,6 +1143,18 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn roof_dictionary_invalidates_the_prepared_package() -> Result<()> {
+        let src = tempfile::tempdir()?;
+        let path = src.path().join("va_example.ycd");
+        let original = stamp(src.path())?;
+        fs::write(&path, b"fold")?;
+        let first = stamp(src.path())?;
+        assert_ne!(original, first);
+        fs::write(&path, b"modified")?;
+        assert_ne!(first, stamp(src.path())?);
+        Ok(())
+    }
+    #[test]
     fn plate_changes_are_transactional_and_scoped_to_the_import() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let src = tmp.path().join("first");
@@ -926,7 +1171,7 @@ mod tests {
         publish(&moves)?;
         let applied = stamp(&src)?;
         assert_ne!(applied, original);
-        assert_eq!(applied, stamp_with(&src, &Settings::default(), Some(&first), &Identifier::default())?);
+        assert_eq!(applied, stamp_with(&src, &Settings::default(), Some(&first), &Identifier::default(), &mods::Selection::new(), wheels::Wheels::Own, PaintChoice::Original)?);
         assert_eq!(stamp(&other)?, original);
         let second = design("XYZ")?;
         let mut other_moves = vec![];
@@ -948,6 +1193,29 @@ mod tests {
         assert_eq!(stamp(&src)?, original);
         assert!(!src.join(plate::FILE).exists());
         assert_eq!(stamp(&other)?, other_key);
+        Ok(())
+    }
+
+    #[test]
+    fn paint_is_saved_with_the_import_and_original_removes_it() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let src = tmp.path().join("source");
+        fs::create_dir(&src)?;
+        let original = stamp(&src)?;
+        let mut keys = HashSet::from([original.clone()]);
+        for paint in [PaintChoice::Unlocked, PaintChoice::Colour([1, 2, 3]), PaintChoice::Colour([1, 2, 4])] {
+            let temp = tempfile::tempdir_in(tmp.path())?;
+            let mut moves = vec![];
+            stage_paint(&src, temp.path(), paint, &mut moves)?;
+            publish(&moves)?;
+            assert_eq!(saved_paint(&src)?, paint);
+            assert!(keys.insert(stamp(&src)?));
+        }
+        let mut moves = vec![];
+        stage_paint(&src, tmp.path(), PaintChoice::Original, &mut moves)?;
+        publish(&moves)?;
+        assert!(!src.join(paint_choice::FILE).exists());
+        assert_eq!(stamp(&src)?, original);
         Ok(())
     }
 
@@ -982,7 +1250,7 @@ mod tests {
         stage_tune(&src, tmp.path(), &first, &mut moves)?;
         publish(&moves)?;
         assert_ne!(stamp(&src)?, original);
-        assert_eq!(stamp(&src)?, stamp_with(&src, &first, None, &Identifier::default())?);
+        assert_eq!(stamp(&src)?, stamp_with(&src, &first, None, &Identifier::default(), &mods::Selection::new(), wheels::Wheels::Own, PaintChoice::Original)?);
         let mut moves = vec![];
         stage_tune(&src, tmp.path(), &Settings::default(), &mut moves)?;
         moves.push((src.join("missing"), src.join("target")));

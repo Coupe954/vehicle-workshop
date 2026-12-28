@@ -41,7 +41,17 @@ pub(super) fn place(rig: &mut Skeleton, d: &Drawable) -> Result<(), String> {
     if rig.bones[left].parent < 0 || !at_plate(la::trans(&worlds[left]), la::trans(&worlds[plate])) {
         return Ok(());
     }
-    let places = lens_pair(d, la::trans(&worlds[plate])).unwrap_or_else(|| best_places(d, &worlds[plate]));
+    let middle = la::trans(&worlds[plate]);
+    let places = if let Some(pair) = lens_pair(d, middle) {
+        pair
+    } else if let Some((boot, pair)) = boot_pair(d, rig, left, middle, la::trans(&worlds[left])) {
+        // The twin below inherits this parent. Recompute both local transforms from
+        // the lens positions, so they follow the lid when it opens.
+        rig.bones[left].parent = boot as i64;
+        pair
+    } else {
+        best_places(d, &worlds[plate])
+    };
     let right = find(&rig.bones, RIGHT).filter(|&i| rig.bones[i].parent >= 0).unwrap_or_else(|| {
         let twin = &rig.bones[left];
         let (name, name_hash, tag) = (RIGHT.into(), joaat(RIGHT) as i64, bone_tag(RIGHT) as i64);
@@ -68,9 +78,42 @@ pub(super) fn place(rig: &mut Skeleton, d: &Drawable) -> Result<(), String> {
 fn lens_pair(d: &Drawable, plate: Point) -> Option<[Point; 2]> {
     let bones = &d.skeleton.as_ref()?.bones;
     let mount = carrier(bones, find(bones, LEFT)?);
+    lenses_on(d, plate, mount)
+}
+
+/// Some imports put a single dummy on the chassis between two working lenses
+/// on the boot. Only move an unused leaf, never a lens mesh or an existing pair.
+fn boot_pair(d: &Drawable, rig: &Skeleton, left: usize, plate: Point, lamp: Point) -> Option<(usize, [Point; 2])> {
+    let bones = &d.skeleton.as_ref()?.bones;
+    let boot = find(&rig.bones, "boot")?;
+    let parent = rig.bones.get(rig.bones[left].parent as usize)?;
+    if !parent.name.eq_ignore_ascii_case("chassis") || boot >= left || find(&rig.bones, RIGHT).is_some()
+        || rig.bones.iter().any(|b| b.parent == left as i64) {
+        return None;
+    }
+    let pair = lenses_on(d, plate, find(bones, "boot")?)?;
+    // GTA V's single lamp should sit within 3.5 cm of the midpoint.
+    let gap = [0, 1, 2].map(|k| lamp[k] - (pair[0][k] + pair[1][k]) * 0.5);
+    if gap.iter().map(|x| x*x).sum::<f64>() > 0.035f64.powi(2) { return None }
+    let source = find(bones, LEFT)? as i64;
+    for g in d.lods.iter().flatten().flat_map(|l| &l.models).flat_map(|m| &m.geometries) {
+        let Some(palette) = &g.bone_palette else { continue };
+        if !palette.contains(&source) { continue }
+        let ids = g.vertices.blend_indices.as_ref()?;
+        let weights = g.vertices.blend_weights.as_ref()?;
+        if ids.size() != weights.size() || (0..ids.size()).any(|i| weights.get_int(i) > 0
+            && palette.get(ids.get_int(i) as usize) == Some(&source)) {
+            return None;
+        }
+    }
+    Some((boot, pair))
+}
+
+fn lenses_on(d: &Drawable, plate: Point, mount: usize) -> Option<[Point; 2]> {
+    let bones = &d.skeleton.as_ref()?.bones;
     let mut pair = None;
     for (owner, faces) in emitter_faces(d, bones) {
-        // A lens on a moving boot lid cannot locate a lamp fixed to the chassis.
+        // Both lenses must move together.
         if carrier(bones, find(bones, &owner)?) != mount {
             continue;
         }
@@ -204,6 +247,35 @@ mod tests {
         assert_eq!(lens_pair(&d, middle), None);
         d.lods[0].as_mut().unwrap().models[0].geometries[1] = lens(0.);
         assert_eq!(lens_pair(&d, middle), None);
+    }
+
+    #[test]
+    fn lone_chassis_dummy_follows_the_matching_lid_lenses() {
+        let bones = vec![bone("chassis", -1, [0.; 3]), bone("boot", 0, [0., -1.8, 0.7]),
+                         bone(LEFT, 0, [0., -2.27, 0.475]), bone("plate_r", 0, [0., -2.302, 0.375])];
+        let lens = |x: f32| quad(2, 1, [
+            [x - 0.02, -2.31, 0.465], [x + 0.02, -2.31, 0.465],
+            [x + 0.02, -2.29, 0.465], [x - 0.02, -2.29, 0.465],
+        ]);
+        let mut d = car(vec![rear_plate(0), lens(-0.145), lens(0.145)], bones);
+        d.shaders.push(crate::ir::Shader { name: Some("vehicle_lightsemissive".into()), ..Default::default() });
+        let rig = d.skeleton.clone().unwrap();
+        let mut out = rig.clone();
+        place(&mut out, &d).unwrap();
+        let worlds = worlds_any(&out.bones).unwrap();
+        for (name, x) in [(LEFT, -0.145), (RIGHT, 0.145)] {
+            let i = find(&out.bones, name).unwrap();
+            assert_eq!(out.bones[i].parent, 1);
+            assert!((worlds[i][0][3] - x).abs() < 1e-5);
+        }
+        let plate = [0., -2.302, 0.375];
+        let lamp = [0., -2.27, 0.475];
+        assert!(boot_pair(&d, &rig, 2, plate, [0.1, -2.27, 0.475]).is_none());
+        let mut child = rig.clone();
+        child.bones.push(bone("platelight_glass", 2, [0.; 3]));
+        assert!(boot_pair(&d, &child, 2, plate, lamp).is_none());
+        d.lods[0].as_mut().unwrap().models[0].geometries.push(quad(1, 2, [[0.; 3]; 4]));
+        assert!(boot_pair(&d, &rig, 2, plate, lamp).is_none());
     }
 
     #[test]

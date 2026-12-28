@@ -24,11 +24,12 @@
 
 ## Getting started
 
-You'll need **Windows x64**, **GTA VI 1.0.2.1** and **VODKA**, **VIctory Suspect**, **Darner** or **LarpMoreBetter**. Workshop installs the latest stable Windows release of VISE during setup. The Windows build is unsigned and uses WebView2 and the Microsoft Visual C++ x64 runtime.
+You'll need **Windows x64**, **GTA VI 1.0.2.1** and **VODKA**, **Vodka Continued**, **VIctory Suspect**, **Darner**, **LarpMoreBetter** or **Coroq**. Workshop installs the latest stable Windows release of VISE during setup. The Windows build is unsigned and uses WebView2 and the Microsoft Visual C++ x64 runtime.
 
 1. [Download the Windows ZIP](https://github.com/joe85/vehicle-workshop/releases/latest/download/Vehicle-Workshop-windows-x64.zip) and extract the entire folder. Keep both executables and the `cycles` and `rageconv` folders together.
-2. Run **`vehicle-workshop.exe`**. Workshop uses the VODKA launcher configuration if present. Otherwise it checks the version selected in VIctory Suspect. To choose manually, click **Locate runner** (or **Change folder**) and select the folder containing `vodka.exe`, `victory-suspect.exe` or `darner.exe`. For VIctory Suspect, use the engine folder under `%LOCALAPPDATA%\VIctorySuspect\versions`. Select Darner and LarpMoreBetter manually.
+2. Run **`vehicle-workshop.exe`**. Workshop uses the VODKA launcher configuration if present. Otherwise it checks the version selected in VIctory Suspect. To choose manually, click **Locate runner** (or **Change folder**) and select the folder containing `vodka.exe`, `vodka-continued.exe`, `victory-suspect.exe` or `darner.exe`. For VIctory Suspect, use the engine folder under `%LOCALAPPDATA%\VIctorySuspect\versions`. Select Darner, LarpMoreBetter and Coroq manually.
    - **LarpMoreBetter** accepts the folder containing `larp-launcher.exe` or its `bin` subfolder. Workshop uses `bin\mods\stream\vehicles` and `bin\plugins` for both `larp.exe` and `larp-znver5.exe`.
+   - **Coroq** loads VISE as a script hook, so Workshop does not install VISE for it. Add `vise_kelvaroq_hook.dll` from the VISE Kelvaroq bundle on Coroq's Mods page first. Then select the Coroq folder or the folder containing the hook. Workshop uses `mods\stream\vehicles` and `plugins` beside the hook.
 3. If VISE is missing, close the game, then click **Download & install VISE**. Enable the **vise-vfs** plugin in VISE and keep it enabled when you play. GTA VI needs it to load Workshop vehicles. You can return to this screen through **Settings → Open setup**.
 4. If Workshop needs your game files, go to **Settings → GTA VI game files → Choose game folder** and select your GTA VI folder.
 
@@ -52,6 +53,12 @@ Workshop checks prepared files when you install a vehicle. If the saved conversi
 
 On **Import vehicle**, drop a trusted ZIP, 7z or RAR archive onto the window or choose **Browse files**. Look for matching files like `demo.yft` and `demo.ytd`. If the archive contains several vehicles, select the ones you want and click **Import**.
 
+If the archive contains a separate ZIP for each vehicle, drop the outer archive directly. Workshop reads one level of nested ZIPs and keeps each vehicle package's files separate. For deeper nesting, extract the individual vehicle ZIPs and open them one at a time.
+
+**Retractable roofs** work automatically when the mod includes a compatible GTA V roof animation. For loose imports, select the matching `.ycd` and `vehicles.meta` alongside the vehicle files. With the engine running, use **Convertible Top** in Vehicle Controls. A roof provided only as a tuning part has no animation to convert.
+
+Older imports may lack the animation file. Copy the original matching `.ycd` into `%LOCALAPPDATA%\local.rageconv.workshop\imports\<car>` and rebuild the vehicle. If the animation is incompatible, Workshop skips it and records the reason in `rvr-roof.txt` in the converted package.
+
 ![Import vehicle screen with the archive drop area, Browse files button and installed vehicles](docs/screenshots/import.jpg)
 
 Open **All Vehicles** and select a vehicle to see its gallery. Close the game, then click **Install**. You can leave the launcher open. Wait for the green confirmation before launching the game.
@@ -71,6 +78,21 @@ If a car's own wheels look wrong, you can keep the donor's wheels for that car. 
 ```
 
 Then rebuild the car. Remove the file and rebuild to go back to its own wheels. Deleting the import also deletes this choice.
+
+### Pop-up headlights
+
+Rebuild from the original import if you installed the car before pop-up support. Keep **vise-luau** enabled. While you drive, low or high beams raise the headlights and switching both off retracts them. Workshop manages one controller for the supported cars.
+
+Workshop detects pop-up headlights from the source rig and geometry. A shared lamp hinge can use a free rear-left door controller on a two-door car, leaving the convertible top independent. Workshop checks all source levels for an unused door and compatible physics before assigning it. On cars that use this method, a menu that opens all doors can also lift the lamps.
+
+For paired hinges, occupied rear-door slots, or incompatible physics, Workshop uses a spare convertible controller when available. An existing convertible animation always takes priority.
+
+- For a shared `light_cover` pivot, Workshop reads the matching handling entry's `fPopUpLightRotation` or a single-axis joint limit. Both headlamps must be attached to the hinge.
+- Some authors repurpose a rear door or `scoop` joint. Workshop checks for a centered hinge at the nose, both headlights attached to it, and a positive pitch limit in the YFT.
+- Some kits replace the closed lamp assemblies with an open version. Workshop compares both sides of the two meshes, checks the lenses and reflectors, and fits each hinge separately. Leave the stock covers selected to animate them. Selecting the raised part explicitly keeps that part in place.
+- The Ruiner has a dedicated conversion for models with raised auxiliary lights under matching painted covers and separate headlights in the bumper. Workshop estimates the closing motion from the edges of the hood and bumper. The bumper lights stay in place.
+
+If the source doesn't establish a supported motion, Workshop leaves the lights static. Rebuild the car after updating Workshop to apply detection.
 
 ## Tune a car
 
@@ -125,6 +147,8 @@ Workshop saves the tune alongside the import and leaves the original XML intact.
 
 ## Spawn a vehicle in VISE
 
+Workshop removes the donor's loose cabin, seat and door props when registering an imported car. Keep **vise-luau** and VISE spawn events enabled for trunk cleanup. For the first three seconds after a spawn, Workshop looks for a new car at the spawn point and checks for known groups of junk attached to it. It calls the game's clear cargo action once on a match. It skips ambiguous spawns and unrecognized cargo. Reopening a door or getting back in won't trigger cleanup.
+
 ### Spawn by name
 
 You can spawn by name without installing the Workshop extension. Launch the game, open VISE and enter the spawn ID shown in the Workshop gallery, such as `a80_gta5` for the Supra above.
@@ -161,7 +185,7 @@ Some models may fail to load or have issues with glass, doors, collisions or dam
 - What went wrong
 - Screenshots, if you have any
 - Anything else you noticed, such as whether it happens every time
-- Your runner and version (VODKA, VIctory Suspect, Darner or LarpMoreBetter)
+- Your runner and version (VODKA, Vodka Continued, VIctory Suspect, Darner, LarpMoreBetter or Coroq)
 
 ## Submit a pull request
 

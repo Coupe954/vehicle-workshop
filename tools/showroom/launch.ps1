@@ -2,6 +2,8 @@
 [CmdletBinding()]
 param(
     [switch]$PrepareOnly,
+    [switch]$RoofDemo,
+    [switch]$PopupDemo,
     [string]$Instance = 'studio',
     [switch]$Direct,
     [ValidatePattern('^(all|[a-zA-Z0-9_-]{1,128}_gta5)$')]
@@ -20,6 +22,23 @@ param(
     [string]$OpenRageCli = 'D:\Downloads\openrage-0.2.0-windows-x64\openrage-cli.exe'
 )
 $ErrorActionPreference = 'Stop'
+if ($PopupDemo) {
+    if (!$PhotoModel) { $PhotoModel = '204sjdmsportscar_gta5' }
+    if ($RoofDemo -or $PhotoModel -eq 'all' -or $Shots -or $Day -or $Both -or $Before -or $Mural -or $PSBoundParameters.ContainsKey('Instance')) {
+        throw 'Use -PopupDemo alone for the NSX or add -PhotoModel for another pop-up car.'
+    }
+    $Direct = $true
+    $PhotoModel = $PhotoModel.ToLowerInvariant()
+    $Night = $true
+}
+if ($RoofDemo) {
+    if ($PhotoModel -or $Shots -or $Both -or $Before -or $Mural -or $PSBoundParameters.ContainsKey('Instance')) {
+        throw 'The roof demo uses the installed C8 and its own camera. Choose only -Day or -Night.'
+    }
+    $Direct = $true
+    $PhotoModel = 'c8c_gta5'
+    $Shots = @('rear')
+}
 if ($Mural -and (!$PhotoModel -or $PhotoModel -eq 'all')) { throw 'Choose one installed car for the mural preview.' }
 $wallOptions = @()
 if ($Mural) { $wallOptions = @('--mural', (Get-Culture).TextInfo.ToTitleCase($Mural.ToLowerInvariant())) }
@@ -28,6 +47,8 @@ if (($Day -and $Night) -or ($Both -and ($Day -or $Night))) {
 }
 if (($Day -or $Night -or $Both -or $Shots) -and !$PhotoModel) { $PhotoModel = 'all' }
 $photoOptions = @()
+if ($RoofDemo) { $photoOptions += '--roof-demo' }
+if ($PopupDemo) { $photoOptions += '--popup-demo' }
 if ($Shots) { $photoOptions += @('--shots', ($Shots -join ',')) }
 if ($Day) { $photoOptions += '--day' }
 if ($Night) { $photoOptions += '--night' }
@@ -118,6 +139,9 @@ foreach ($item in 'vodka.exe',"scripts\$entry",'mods\stream\tw10_06_11.zbn','mod
 }
 if ($PhotoModel) {
     $vehicleRoot = Join-Path (Split-Path -Parent $config.paths.larpExe) 'mods\stream\vehicles'
+    if ($PopupDemo -and !(Test-Path -LiteralPath (Join-Path $vehicleRoot $PhotoModel))) {
+        $vehicleRoot = Join-Path (Split-Path -Parent $config.paths.larpExe) 'mods\.workshop\vehicles'
+    }
     python -B "$PSScriptRoot\photos.py" stage $PhotoModel "$vehicleRoot" @photoOptions @wallOptions
     if ($LASTEXITCODE -ne 0) { throw 'Vehicle staging failed.' }
     python -B "$PSScriptRoot\photos.py" scenery $PhotoModel $config.paths.gameDir @wallOptions

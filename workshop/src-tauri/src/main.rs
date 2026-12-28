@@ -198,7 +198,7 @@ fn imported(folder: PathBuf) -> Option<Vehicle> {
         .ok()?
         .flatten()
         .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|s| s.ends_with(".yft") || s.ends_with(".ytd") || s.ends_with(".meta") || s.ends_with(".awc") || s.ends_with(".rel"))
+        .filter(|s| s.ends_with(".yft") || s.ends_with(".ytd") || s.ends_with(".ycd") || s.ends_with(".meta") || s.ends_with(".awc") || s.ends_with(".rel"))
         .collect();
     files.sort();
     if !files.iter().any(|f| f.ends_with(".yft")) {
@@ -369,6 +369,30 @@ async fn car_identifier(app: tauri::AppHandle, name: String) -> Result<serde_jso
 }
 
 #[tauri::command]
+async fn car_mods(app: tauri::AppHandle, name: String) -> Result<serde_json::Value> {
+    let dir = data(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = name.strip_suffix("_gta5").ok_or("Expected an imported vehicle")?;
+        let source = converter::source(&dir.join("imports"), base)?;
+        let mut cmd = std::process::Command::new(converter::binary());
+        cmd.current_dir(project()).args(["workshop", "mods"]).arg(source);
+        command_json(cmd)
+    }).await.map_err(err)?
+}
+
+#[tauri::command]
+async fn car_paint(app: tauri::AppHandle, name: String) -> Result<serde_json::Value> {
+    let dir = data(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = name.strip_suffix("_gta5").ok_or("Expected an imported vehicle")?;
+        let source = converter::source(&dir.join("imports"), base)?;
+        let mut cmd = std::process::Command::new(converter::binary());
+        cmd.current_dir(project()).args(["workshop", "paint"]).arg(source);
+        command_json(cmd)
+    }).await.map_err(err)?
+}
+
+#[tauri::command]
 async fn car_plate_support(app: tauri::AppHandle, name: String) -> Result<bool> {
     let dir = data(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -413,6 +437,9 @@ async fn change_package(
     plate: Option<serde_json::Value>,
     restore_plates: Option<bool>,
     identifier: Option<serde_json::Value>,
+    mods: Option<serde_json::Value>,
+    wheels: Option<String>,
+    paint: Option<String>,
     tune: Option<TuneSettings>,
     wheel_width_pct: Option<u32>,
     progress: tauri::ipc::Channel<String>,
@@ -456,6 +483,24 @@ async fn change_package(
                 return Err("Unexpected car identifier for this operation".into());
             }
             cmd.arg("--identifier").arg(serde_json::to_string(&id).map_err(err)?);
+        }
+        if let Some(mods) = mods {
+            if !matches!(action.as_str(), "prepare" | "rebuild") {
+                return Err("Unexpected mods selection for this operation".into());
+            }
+            cmd.arg("--mods").arg(serde_json::to_string(&mods).map_err(err)?);
+        }
+        if let Some(wheels) = wheels {
+            if !matches!(action.as_str(), "prepare" | "rebuild") {
+                return Err("Unexpected wheel choice for this operation".into());
+            }
+            cmd.arg("--wheels").arg(wheels);
+        }
+        if let Some(paint) = paint {
+            if !matches!(action.as_str(), "prepare" | "rebuild") {
+                return Err("Unexpected paint for this operation".into());
+            }
+            cmd.arg("--paint").arg(paint);
         }
         if restore_plates == Some(true) {
             if plate.is_some() || !matches!(action.as_str(), "prepare" | "rebuild") {
@@ -511,11 +556,13 @@ async fn change_package(
             errors.rewind().map_err(err)?;
             let mut bytes = Vec::new();
             errors.read_to_end(&mut bytes).map_err(err)?;
-            return Err(String::from_utf8_lossy(&bytes)
+            let text = String::from_utf8_lossy(&bytes);
+            let msg = text
                 .lines()
-                .last()
-                .unwrap_or("Package update failed")
-                .into());
+                .find(|l| l.contains("panicked at"))
+                .or_else(|| text.lines().rfind(|l| !l.trim().is_empty() && !l.starts_with("note: run with")))
+                .unwrap_or("Package update failed");
+            return Err(msg.into());
         }
         Ok(if matches!(action.as_str(), "install" | "rebuild") {
             setup::flight_plugin(&dir, &root, Some(&name))
@@ -580,9 +627,9 @@ async fn choose(app: tauri::AppHandle, folder: bool) -> Result<Option<PathBuf>> 
 #[tauri::command]
 async fn choose_import_files() -> Result<Option<Vec<PathBuf>>> {
     Ok(rfd::AsyncFileDialog::new()
-        .add_filter("Vehicle files", &["zip", "7z", "rar", "rpf", "yft", "ytd", "meta"])
+        .add_filter("Vehicle files", &["zip", "7z", "rar", "rpf", "yft", "ytd", "ycd", "meta"])
         .add_filter("Vehicle archive", &["zip", "7z", "rar"])
-        .add_filter("Loose vehicle files", &["rpf", "yft", "ytd", "meta"])
+        .add_filter("Loose vehicle files", &["rpf", "yft", "ytd", "ycd", "meta"])
         .pick_files()
         .await
         .map(|files| files.into_iter().map(|f| f.path().into()).collect()))
@@ -652,6 +699,82 @@ async fn render_preview(app: tauri::AppHandle, name: String, renderer: Option<St
         Ok(())
     }).await.map_err(err)?
 }
+
+fn mod_thumb_hash(key: &str) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in key.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
+}
+
+#[tauri::command]
+async fn render_mod_previews(
+    app: tauri::AppHandle,
+    name: String,
+    threads: Option<u32>,
+) -> Result<()> {
+    let base = name.strip_suffix("_gta5").unwrap_or(&name).to_owned();
+    let dir = data(&app)?;
+    let folder = converter::source(&dir.join("imports"), &base)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        // Coordinate mod preview renderers: only one active at a time.
+        let _ = jobs::cancel_kind("mods");
+        let job = jobs::Job::new(&base, "mods")?;
+        let mut cmd = std::process::Command::new(converter::binary());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        let workers = threads.unwrap_or(4).clamp(1, 16);
+        cmd.current_dir(project())
+            .env("RAGECONV_ROOT", project())
+            .env("RAGECONV_RENDER_THREADS", workers.to_string())
+            .arg("gallery-mods")
+            .arg(folder)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
+        let child = job.spawn(&mut cmd)?;
+        let output = child.wait_with_output().map_err(err)?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr)
+                .lines()
+                .last()
+                .unwrap_or("Mod preview failed")
+                .to_owned());
+        }
+        Ok(())
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+fn cancel_mod_previews(name: String) -> Result<()> {
+    let base = name.strip_suffix("_gta5").unwrap_or(&name);
+    jobs::cancel_vehicle_kind(base, "mods")
+}
+
+#[tauri::command]
+async fn mod_preview_image(
+    app: tauri::AppHandle,
+    name: String,
+    key: String,
+) -> Result<tauri::ipc::Response> {
+    let base = name.strip_suffix("_gta5").unwrap_or(&name);
+    let folder = converter::source(&data(&app)?.join("imports"), base)?;
+    let path = folder
+        .join("preview")
+        .join("mods")
+        .join(format!("{}.png", mod_thumb_hash(&key)));
+    tauri::async_runtime::spawn_blocking(move || {
+        fs::read(&path).map(tauri::ipc::Response::new).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
 // Return binary PNGs on demand. A dashboard refresh only reads the small cards.
 #[tauri::command]
 async fn gallery_image(
@@ -714,6 +837,9 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             scan,
             render_preview,
+            render_mod_previews,
+            cancel_mod_previews,
+            mod_preview_image,
             use_launcher,
             setup::choose_runner,
             setup::install_vise,
@@ -733,6 +859,8 @@ fn main() {
             import_selected,
             car_tuning,
             car_identifier,
+            car_mods,
+            car_paint,
             engine_audio,
             engine_clip,
             car_plate,

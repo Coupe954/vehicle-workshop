@@ -175,17 +175,55 @@ if action == "found" then
     return id
 end
 assert(id == expected, "Vehicle identity changed")
+if string.sub(action,1,5) == "roof-" or action == "popup-driver" then
+    assert(not fleet and (if action == "popup-driver" then popupDemo else model == vise.mm3_64("c8c_gta5")))
+    local ped = call("PLAYER::GET_PLAYER_PED","i32->h",0)
+    if doorPopup and action == "popup-driver" then
+        assert(call("VEHICLE::_DOES_VEHICLE_HAVE_DOOR","h,i32->b",car,1),"Missing lamp hinge")
+    else
+        assert(call("VEHICLE::IS_VEHICLE_A_CONVERTIBLE","h,b->b",car,false),"No native convertible controller")
+    end
+    if action == "roof-driver" or action == "popup-driver" then
+        call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",ped,false)
+        call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",car,false)
+        call("PED::SET_PED_INTO_VEHICLE","h,h,i32->",ped,car,-1)
+        call("VEHICLE::SET_VEHICLE_ENGINE_ON","h,b,b,b->",car,true,true,false)
+        call("VEHICLE::SET_VEHICLE_HANDBRAKE","h,b->",car,true)
+        return
+    end
+    assert(call("VEHICLE::GET_PED_IN_VEHICLE_SEAT","h,i32->h",car,-1)==ped,"Driver left the C8")
+    if action == "roof-lower" then
+        call("VEHICLE::LOWER_CONVERTIBLE_ROOF","h,b->",car,false)
+    elseif action == "roof-raise" then
+        call("VEHICLE::RAISE_CONVERTIBLE_ROOF","h,b->",car,false)
+    end
+    local i = call("ENTITY::GET_ENTITY_BONE_INDEX_BY_NAME","h,u32->i32",car,vise.joaat("Hingle_12"))
+    assert(i >= 0,"Missing C8 roof hinge")
+    local bx,by,bz = call("ENTITY::GET_WORLD_POSITION_OF_ENTITY_BONE","h,i32->v3",car,i)
+    local _,offset = call("ENTITY::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS","h,v3->v3",car,bx,by,bz)
+    return {state=call("VEHICLE::GET_CONVERTIBLE_ROOF_STATE","h->i32",car),hinge=offset}
+end
 local function headlights(on)
-    if not night or kind == "aircraft" then return end
+    if (not night and not popups) or kind == "aircraft" then return end
     call("VEHICLE::SET_VEHICLE_FULLBEAM","h,b->",car,false)
     call("VEHICLE::SET_VEHICLE_LIGHTS","h,i32->",car,on and 2 or 1)
+    if popups and not popupDemo then
+        -- Frozen, driverless photos need an instant pose. The demo seats a
+        -- driver and leaves all movement to Workshop's installed controller.
+        if doorPopup then
+            if on then call("VEHICLE::SET_VEHICLE_DOOR_OPEN","h,i32,b,b->",car,1,false,true)
+            else call("VEHICLE::SET_VEHICLE_DOOR_SHUT","h,i32,b->",car,1,true) end
+        else
+            call(on and "VEHICLE::LOWER_CONVERTIBLE_ROOF" or "VEHICLE::RAISE_CONVERTIBLE_ROOF","h,b->",car,true)
+        end
+    end
 end
 -- On this build the cabin uses script slots 0..3. A two-door car can
 -- expose 0 and 2 only. Never send an open command to the hood or trunk.
 local function doors(open, inspect)
     local count, ready = 0, true
     for i=0,3 do
-        if call("VEHICLE::_DOES_VEHICLE_HAVE_DOOR","h,i32->b",car,i) then
+        if not (doorPopup and i == 1) and call("VEHICLE::_DOES_VEHICLE_HAVE_DOOR","h,i32->b",car,i) then
             count += 1
             if inspect then
                 local angle = call("VEHICLE::GET_VEHICLE_DOOR_ANGLE_RATIO","h,i32->f32",car,i)
@@ -235,10 +273,19 @@ local px,py,pz = call("ENTITY::GET_ENTITY_COORDS","h,b->v3",car,true)
 assert(math.abs(px-x)<0.25 and math.abs(py-y)<0.25 and pz>z and pz<z+5, "Outside bay")
 if action == "freeze" then
     call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",car,true)
+    -- Fleet snapshots omit runner scripts. This is the disposable car
+    -- just spawned in the empty bay, verified by its full handle above.
+    if fleet and kind == "car" then
+        call("VEHICLE::_CLEAR_CARGO_FROM_VEHICLE","h,b->",car,true)
+    end
     return true
 end
-if action == "illuminate" then
-    headlights(true)
+if popupDemo and action == "popup-high" then
+    call("VEHICLE::SET_VEHICLE_FULLBEAM","h,b->",car,true)
+    return
+end
+if action == "illuminate" or action == "dim" then
+    headlights(action == "illuminate")
     return
 end
 local function bone(name)
@@ -246,6 +293,22 @@ local function bone(name)
     if i < 0 then return nil end
     local bx,by,bz = call("ENTITY::GET_WORLD_POSITION_OF_ENTITY_BONE","h,i32->v3",car,i)
     return {call("ENTITY::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS","h,v3->v3",car,bx,by,bz)}
+end
+local function lampState()
+    if not doorPopup then return call("VEHICLE::GET_CONVERTIBLE_ROOF_STATE","h->i32",car) end
+    local ratio = call("VEHICLE::GET_VEHICLE_DOOR_ANGLE_RATIO","h,i32->f32",car,1)
+    if ratio >= 0.99 then return 2 end
+    if ratio <= 0.01 then return 0 end
+    return if call("VEHICLE::_GET_LIGHTS_STATE","h,u32->b",car,0xC6A2C4F2)
+        or call("VEHICLE::_GET_LIGHTS_STATE","h,u32->b",car,0xE3A0BAC9) then 1 else 3
+end
+if popups and action == "popup-up" then
+    return lampState() == 2
+end
+if popupDemo and action == "popup-state" then
+    local prefix = if bone("vw_pod_l") then "vw_pod_" else "headlight_"
+    return {state=lampState(),
+            paired=prefix=="vw_pod_",left=bone(prefix.."l")[3],right=bone(prefix.."r")[3]}
 end
 local function eye()
     local wheel,seat = bone("steeringwheel"),bone("seat_dside_f")
@@ -269,7 +332,8 @@ if action == "pose" then
     -- transform. Relight only after the new heading has been acknowledged.
     headlights(false)
     if kind == "car" then
-        call("VEHICLE::SET_VEHICLE_ENGINE_ON","h,b,b,b->",car,interior,true,false)
+        -- The instrument and door backlights follow engine power, even with forced headlights.
+        call("VEHICLE::SET_VEHICLE_ENGINE_ON","h,b,b,b->",car,interior or (night and (openDoors or popups)),true,false)
     end
     if kind == "car" then
         call("ENTITY::SET_ENTITY_HEADING","h,f32->",car,heading)
