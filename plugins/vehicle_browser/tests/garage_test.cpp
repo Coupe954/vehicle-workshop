@@ -238,12 +238,19 @@ int main(int argc, char** argv) try {
     for (int i=10;i<=21;++i) {
         const auto id = "car"+std::to_string(i);
         const auto dir = f.package(id);
+        std::ofstream(dir/"rvr-installed.txt") << 1000-i;
         std::ofstream(dir/"rvr-identifier.json") << (i==10 ? R"({"make":"ACME","model":"Sport \u00e9"})"
                                                 : i==21 ? "bad" : R"({"make":"BRAVO"})");
         png(src.imports/id/"preview.png",red);
         png(src.imports/id/"preview/front-card.png",green);
     }
     const auto cars = catalog(src);
+    {
+        std::ofstream(src.runner/"mods/stream/vehicles/car21/rvr-installed.txt") << 2000;
+        Garage newest;
+        newest.load(catalog(src));
+        CHECK(newest.selection()->id=="car21");
+    }
     CHECK(cars.cars.size()==12 && cars.cars.front().name=="Sport é");
     CHECK(cars.cars.back().name=="car21");
     CHECK(preview(src,"car10",Angle::Front).width==1);

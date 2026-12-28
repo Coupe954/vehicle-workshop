@@ -272,6 +272,17 @@
       "choose": "Choose game folder",
       "choosing": "Choosing game"
     },
+    "gameconfig": {
+      "browser": "The Workshop menu raises the pool to 512 slots at startup on GTA VI 1.0.2.1. Up to {{limit}} slots are available for Workshop vehicles.",
+      "pending": "Your next vehicle install will update the menu automatically. To update now, open Setup.",
+      "restore": "You have more than {{limit}} vehicles installed. Update the Workshop menu or restore a compatible gameconfig before starting GTA VI.",
+      "title": "Vehicle limit",
+      "description": "The stock limit is {{stock}} vehicles. To raise it to {{limit}}, close GTA VI and choose your original 1.0.2.1 gameconfig binary export. Workshop installs a patched copy in the VISE mods folder.",
+      "choose": "Choose gameconfig",
+      "active": "The installed gameconfig has {{pool}} vehicle slots. Workshop can use up to {{limit}} of them.",
+      "unreadable": "Workshop couldn’t verify mods/platform/data/gameconfig.zmt. The file is unchanged. Workshop will use the stock limit of {{limit}} vehicles.",
+      "verifyError": "Could not verify gameconfig in the selected VISE folder."
+    },
     "conversion": {
       "title": "Conversion",
       "status": "VISE packaging {{packaging}} · Gallery rendering {{previews}}"

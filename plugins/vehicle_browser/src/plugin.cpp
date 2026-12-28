@@ -5,6 +5,7 @@
 #include "panel.hpp"
 #include "spawn.hpp"
 #include "worker.hpp"
+#include "vehicle_pool.hpp"
 
 #include <windows.h>
 #include "shortcut.hpp"
@@ -377,6 +378,7 @@ struct Browser {
     }
 
     void poll(double seconds) {
+        vehicle_pool::report(host);
         if (submenu && !resident()) detach();
         registerPause();
         expirePending(GetTickCount64());
@@ -589,6 +591,8 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
                 && host->register_key && host->unregister_key
                 && host->register_key(host->ctx, &dispatch<&Browser::key,uint32_t,int32_t,uint32_t>,
                                       session.get(), &session->keyboard) != VISE_OK) session->keyboard = {};
+        // Startup configuration is consumed before the first script tick.
+        vehicle_pool::start(host);
         active = session.release();
 #ifdef WORKSHOP_RESPAWN_TRACE
         vise::Host(host).log(VISE_LOG_INFO, "[workshop-browser] [spawn-trace] Repeat spawn diagnostic enabled, wait=10s");

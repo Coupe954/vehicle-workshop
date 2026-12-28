@@ -239,7 +239,7 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
         .as_array()
         .filter(|a| !a.is_empty())
         .ok_or_else(|| invalid("Missing vehicle list"))?;
-    vehicle_limit::check_install(0, names.len()).map_err(|msg| invalid(&msg))?;
+    vehicle_limit::check_install(mods, 0, names.len()).map_err(|msg| invalid(&msg))?;
     copy_file(&src.join(MASTER), &tmp.join(MASTER))?;
     check(&tmp.join(MASTER), &info["sha256"])?;
     if let Some(sum) = info.get("layout_stream_sha256") {
@@ -554,6 +554,7 @@ fn publish(src: &Path, root: &Path) -> io::Result<usize> {
     }
     paths.push((tmp.join("stream/rvr_generated"), mods.join("stream/rvr_generated")));
     empty(stream)?;
+    vehicle_limit::check_install(mods, 0, n).map_err(|msg| invalid(&msg))?;
     for (i, (src, dst)) in paths.iter().enumerate() {
         if let Err(e) = fs::rename(src, dst) {
             for (prev, published) in paths[..i].iter().rev() {
@@ -675,7 +676,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_oversized_collection_before_copying_resources() {
+    fn collection_limit_precedes_resource_validation() {
         let temp = tempfile::tempdir().unwrap();
         let src = temp.path().join("source");
         let root = temp.path().join("runner/mods/stream/vehicles");
@@ -684,9 +685,43 @@ mod tests {
         fs::create_dir_all(src.join("stream/rvr_generated")).unwrap();
         let names: Vec<_> = (0..24).map(|i| format!("demo{i}")).collect();
         fs::write(src.join(REPORT), serde_json::json!({"addons":names}).to_string()).unwrap();
-        assert_eq!(publish(&src, &root).unwrap_err().to_string(), vehicle_limit::warning());
+        let error = publish(&src, &root).unwrap_err();
+        assert_eq!(error.to_string(), vehicle_limit::Gameconfig::Missing.warning());
         assert!(!root.parent().unwrap().join("rvr_generated").exists());
         assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+    }
+
+    #[test]
+    #[ignore = "requires WORKSHOP_TEST_GAMECONFIG, an original 1.0.2.1 export"]
+    fn large_collection_requires_the_destination_override() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let src = temp.path().join("source/mods");
+        let mods = temp.path().join("runner/mods");
+        let root = mods.join("stream/vehicles");
+        fs::create_dir_all(&root)?;
+        fs::create_dir_all(src.join("stream/rvr_generated"))?;
+        fs::write(src.join(MASTER), b"demo")?;
+        let sum: String = hash(&src.join(MASTER))?.iter().map(|b| format!("{b:02x}")).collect();
+        let names: Vec<_> = (0..24).map(|i| format!("demo{i}_gta5")).collect();
+        for name in &names {
+            let dir = src.join("stream/vehicles").join(name);
+            fs::create_dir_all(dir.join("addon"))?;
+            let mut ini = format!("[package]\nname={name}\nconverter=rageconv\ntitle_build=1.0.2.1\n[files]\n");
+            for suffix in [".zft", "_hi.zft", "_mid.zft", "_vehicleinfostr.zmt"] {
+                fs::write(dir.join(format!("addon/{name}{suffix}")), b"demo")?;
+                ini.push_str(&format!("{name}{suffix}={sum}\n"));
+            }
+            fs::write(dir.join("rvr-package.ini"), ini)?;
+        }
+        fs::write(src.join(REPORT), serde_json::json!({"addons":names,"sha256":sum}).to_string())?;
+        let export = PathBuf::from(std::env::var_os("WORKSHOP_TEST_GAMECONFIG").unwrap());
+        vehicle_limit::install(&src, &export)?;
+        assert!(publish(&src, &root).is_err());
+        assert_eq!(fs::read_dir(&root)?.count(), 0);
+        vehicle_limit::install(&mods, &export)?;
+        assert_eq!(publish(&src, &root)?, 24);
+        assert_eq!(fs::read_dir(root)?.count(), 24);
+        Ok(())
     }
 
     #[test]

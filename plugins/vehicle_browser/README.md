@@ -2,11 +2,19 @@
 
 A Windows x64 vehicle browser and spawner for VISE 0.9.1. Browsing reads only installed packages and existing renders. Only an explicit spawn command requests a game model. The plugin never runs the Workshop renderer or writes to the runner or imports.
 
+## Vehicle model pool
+
+The standard `workshop-browser.asi` asks VISE to raise both vehicle model counts to at least 512 during GTA VI 1.0.2.1 startup. A larger custom pool stays unchanged. The plugin checks the game build and both queries before registering. It cannot resize an already allocated pool, so restart the game after updating the plugin.
+
+To verify a stock installation, check `vise.log` for `CVehicleModelInfo observed allocation=350->512 aggregate=350->512` after startup. Both counts should agree. Workshop detects the plugin on disk, which cannot guarantee that VISE loaded it. If the line is missing, reports `unchanged` or says `NOT confirmed`, stay within the capacity of your gameconfig (23 add-ons on stock) until you resolve the startup issue. Before disabling the plugin with a larger fleet, provide a compatible gameconfig. Never uninstall vehicles registered as your own in game.
+
 ## Pause menu
 
 Workshop installs the plugin with a fresh VISE setup and when installing or rebuilding vehicles in the selected VISE runner. For an existing fleet, close the game and use **Settings → Open setup → Install Workshop menu** or **Update Workshop menu**. In free roam, open **Pause → Vehicle Workshop**. The game supplies the pause row and background blur. The plugin draws the Workshop pages. On hosts without pause support, the trainer menu below remains available.
 
-**Vehicles** groups the installed vehicles by category and shows up to nine thumbnails per page. The grid changes pages as you move through it. **Options** controls spawn location, manufacturer labels, menu sounds and the spawn effect. These preferences last for the session. **Help** describes each control.
+**Vehicles** shows the latest installs first in All Vehicles, Favorites, categories and the trainer menu. Reinstalling moves a vehicle to the top. Rebuilding keeps its place. Older packages use their folder creation date. **Recent** follows spawn order.
+
+The grid shows up to nine thumbnails per page and changes pages as you move through it. **Options** controls spawn location, manufacturer labels, menu sounds and the spawn effect. These preferences last for the session. **Help** describes each control.
 
 Under **Options → Spawn Effect**, press Left or Right to cycle through three arrivals. Enter or Cross/A advances to the next one.
 

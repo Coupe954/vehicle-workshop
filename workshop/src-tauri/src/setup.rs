@@ -205,7 +205,8 @@ fn copy_plugin(source: &Path, folder: &Path, plugin: Plugin, replace: bool) -> R
         return Err("Install VISE with the VISE menu first.".into());
     }
     let dest = plugins.join(plugin.name());
-    if dest.try_exists().map_err(err)? {
+    let existing = dest.try_exists().map_err(err)?;
+    if existing {
         launcher::plain(&dest).map_err(err)?;
         if same_file(source, &dest) {
             return Ok(());
@@ -220,7 +221,7 @@ fn copy_plugin(source: &Path, folder: &Path, plugin: Plugin, replace: bool) -> R
     if std::io::copy(&mut input, &mut stage).map_err(err)? == 0 {
         return Err(format!("The bundled {} is empty.", plugin.name()));
     }
-    if replace {
+    if existing {
         stage.persist(dest).map_err(err)?;
     } else {
         stage.persist_noclobber(dest).map_err(err)?;
@@ -228,14 +229,44 @@ fn copy_plugin(source: &Path, folder: &Path, plugin: Plugin, replace: bool) -> R
     Ok(())
 }
 
+// A runner at the stock cap needs the new menu BEFORE the converter checks
+// vehicle 24. Never grant this capacity to an arbitrary export directory.
+fn pool_upgrade(dir: &Path, root: &Path) -> Option<(PathBuf, PathBuf)> {
+    let folder = runner(dir)?;
+    if launcher::vehicles(&folder).ok()? != root || !folder.join("plugins/vise-menu.asi").is_file() {
+        return None;
+    }
+    let source = Plugin::Browser.source().ok()?;
+    launcher::vehicle_limit::expands_pool(&source).then_some((folder, source))
+}
+
+pub(super) fn capacity(dir: &Path, root: &Path) -> (launcher::vehicle_limit::Gameconfig, usize) {
+    use launcher::vehicle_limit::{detect, Gameconfig};
+    let current = root.parent().and_then(Path::parent).map_or(Gameconfig::Missing, detect);
+    let next = if current != current.with_browser() && pool_upgrade(dir, root).is_some() {
+        current.with_browser()
+    } else {
+        current
+    };
+    (next, current.limit())
+}
+
+pub(super) fn prepare_pool(dir: &Path, root: &Path) -> Result<()> {
+    if let Some((folder, source)) = pool_upgrade(dir, root) {
+        launcher::ensure_game_closed().map_err(err)?;
+        copy_plugin(&source, &folder, Plugin::Browser, true)?;
+    }
+    // The standalone converter and collection publisher both recheck the
+    // installed plugin on disk before accepting any extra vehicles.
+    Ok(())
+}
+
 // Only the selected VISE runner can receive executable plugins. A package
 // operation has already succeeded by this point, so report setup separately.
 pub(super) fn vehicle_plugins(dir: &Path, root: &Path, vehicle: Option<&str>) -> Option<String> {
     let mut messages = vec![];
-    if target(dir).as_deref() == Some(root) {
-        let result = runner(dir).ok_or_else(|| "Choose your VISE runner.".to_string())
-            .and_then(|folder| install(dir, &folder, Plugin::Browser, false));
-        if let Err(e) = result {
+    if let Some(folder) = runner(dir).filter(|p| launcher::vehicles(p).ok().as_deref() == Some(root)) {
+        if let Err(e) = install(dir, &folder, Plugin::Browser, true) {
             messages.push(format!("Vehicle installation succeeded. {e} Check Settings → Open setup → Workshop menu."));
         }
     }
@@ -251,18 +282,20 @@ pub(super) fn flight_plugin(dir: &Path, root: &Path, vehicle: Option<&str>) -> O
         Some(name) => flight(&root.join(name)),
         None => super::entries(root).iter().any(|p| flight(p)),
     };
-    if !needed {
-        return None;
-    }
+    // Refresh an existing switch even when the next vehicle is a car. Only
+    // introduce a missing switch when the installed package actually uses it.
+    let folder = runner(dir);
+    let state = Plugin::Vtol.state(folder.as_deref());
+    if !needed && state != PluginState::Different { return None; }
     let attempt = || -> Result<()> {
-        let folder = runner(dir).ok_or("Choose your VISE runner.")?;
+        let folder = folder.ok_or("Choose your VISE runner.")?;
         if launcher::vehicles(&folder).map_err(err)? != root {
+            if !needed { return Ok(()); }
             return Err("The active vehicles folder differs from the selected runner.".into());
         }
-        match Plugin::Vtol.state(Some(&folder)) {
-            PluginState::Missing => install(dir, &folder, Plugin::Vtol, false),
+        match state {
             PluginState::Installed => Ok(()),
-            PluginState::Different => Err("A different VTOL switch is already installed.".into()),
+            _ => install(dir, &folder, Plugin::Vtol, true),
         }
     };
     // Vehicle publication already succeeded. Report plugin failures separately.
@@ -470,7 +503,7 @@ mod tests {
     }
 
     #[test]
-    fn vtol_is_independent_of_menu_and_only_updates_on_request() {
+    fn vtol_updates_without_a_menu_or_backup() {
         let tmp = tempfile::tempdir().unwrap();
         let runner = tmp.path();
         let plugins = runner.join("plugins");
@@ -491,9 +524,11 @@ mod tests {
         assert_eq!(fs::read(&dest).unwrap(), b"flight");
         copy(true).unwrap();
         assert_eq!(fs::read(&dest).unwrap(), b"second");
+        copy(true).unwrap();
         fs::write(&src, b"").unwrap();
         assert!(copy(true).is_err());
         assert_eq!(fs::read(&dest).unwrap(), b"second");
+        assert_eq!(fs::read_dir(&plugins).unwrap().count(), 2); // VFS and VTOL only
         assert!(!plugins.join(Plugin::Browser.name()).exists());
     }
 
@@ -527,7 +562,7 @@ mod tests {
         if let Some(build) = std::env::var_os("WORKSHOP_BUILD") {
             let build = PathBuf::from(build);
             fs::create_dir(dir.join("rageconv")).unwrap();
-            for file in ["rageconv.exe", "rageconv/workshop-browser.asi"] {
+            for file in ["rageconv.exe", "rageconv/workshop-browser.asi", "rageconv/workshop-vtol.asi"] {
                 fs::copy(build.join(file), dir.join(file)).unwrap();
             }
             let exe = dir.join("vehicle-workshop.exe");
@@ -550,21 +585,41 @@ mod tests {
             fs::copy(model.join(&file), root.join(name).join(file)).unwrap();
         }
         let dest = runner.join("plugins/workshop-browser.asi");
+        let vtol = runner.join("plugins/workshop-vtol.asi");
+        use launcher::vehicle_limit::{check_install, Gameconfig};
+        let mods = runner.join("mods");
+        assert_eq!(capacity(dir, &root), (Gameconfig::Browser, 23));
+        prepare_pool(dir, &dir.join("other")).unwrap();
         assert!(vehicle_plugins(dir, &dir.join("other"), Some(name)).is_none());
         assert!(!dest.exists());
+        fs::write(&dest, b"old menu").unwrap();
+        assert!(check_install(&mods, 23, 1).is_err());
+        prepare_pool(dir, &root).unwrap();
+        assert_eq!(capacity(dir, &root), (Gameconfig::Browser, 185));
+        assert!(check_install(&mods, 23, 1).is_ok());
+        assert!(check_install(&mods, 185, 1).is_err());
         assert_eq!(vehicle_plugins(dir, &root, Some(name)), None);
         assert!(same_file(&Plugin::Browser.source().unwrap(), &dest));
+        assert!(!vtol.exists());
         let addon = runner.join("mods/stream/workshop-arrivals/addon");
         assert_eq!(fs::read_dir(&addon).unwrap().count(), 14);
         let bolt = addon.join("vw_forked_lightning.zdr");
         fs::remove_file(&bolt).unwrap();
         assert_eq!(vehicle_plugins(dir, &root, None), None);
         assert!(bolt.is_file());
-        fs::write(&dest, b"custom").unwrap();
-        assert!(vehicle_plugins(dir, &root, Some(name)).unwrap().contains("different"));
-        assert_eq!(fs::read(&dest).unwrap(), b"custom");
-        install(dir, &runner, Plugin::Browser, true).unwrap();
-        assert!(same_file(&Plugin::Browser.source().unwrap(), &dest));
+        for vehicle in [Some(name), None] {
+            fs::write(&dest, b"old menu").unwrap();
+            fs::write(&vtol, b"old switch").unwrap();
+            assert_eq!(vehicle_plugins(dir, &dir.join("other"), vehicle), None);
+            assert_eq!(fs::read(&dest).unwrap(), b"old menu");
+            assert_eq!(fs::read(&vtol).unwrap(), b"old switch");
+            assert_eq!(vehicle_plugins(dir, &root, vehicle), None);
+            assert!(same_file(&Plugin::Browser.source().unwrap(), &dest));
+            assert!(same_file(&Plugin::Vtol.source().unwrap(), &vtol));
+            // Only the two VISE plugins and the two Workshop plugins remain.
+            assert_eq!(fs::read_dir(runner.join("plugins")).unwrap().count(), 4);
+            assert_eq!(fs::read(runner.join("plugins/vise-menu.asi")).unwrap(), b"fixture");
+        }
     }
 
     #[test]
@@ -604,11 +659,8 @@ mod tests {
             assert!(same_file(&src, &dest));
             assert_eq!(flight_plugin(dir, &root, name), None);
             fs::write(&dest, b"previous").unwrap();
-            assert!(flight_plugin(dir, &root, name)
-                .unwrap()
-                .contains("different"));
-            assert_eq!(fs::read(&dest).unwrap(), b"previous");
-            install(dir, &runner, Plugin::Vtol, true).unwrap();
+            assert_eq!(flight_plugin(dir, &root, name), None);
+            assert_eq!(fs::read_dir(runner.join("plugins")).unwrap().count(), 2);
             assert!(same_file(&src, &dest));
         }
     }

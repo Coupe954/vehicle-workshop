@@ -127,14 +127,6 @@ void Garage::filter(std::string_view keep) {
 void Garage::load(Catalog catalog) {
     const auto keep = selection() ? selection()->id : std::string{};
     catalog_ = std::move(catalog);
-    std::ranges::sort(catalog_.cars, [](const Car& a, const Car& b) {
-        auto key=[](const Car& c) {
-            auto result = c.make.empty() ? c.name : c.make+" "+c.name;
-            for (char& ch : result) if (ch>='a' && ch<='z') ch-=32;
-            return result;
-        };
-        return key(a)<key(b);
-    });
     section_ = Section::Vehicles;
     option_ = topic_ = 0;
     tab_ = 0;

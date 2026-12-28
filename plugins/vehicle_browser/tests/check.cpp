@@ -39,8 +39,15 @@ void fixtures() {
                       "f:stream", "a b", "LPT0", "c:\\drive", "aux.png"}) CHECK(!safe_component(name));
     CHECK(!safe_component(std::string(129, 'a')));
 
-    f.package("zero");
-    f.package("a_b_gta5_gta5");
+    const auto zero = f.package("zero");
+    const auto other = f.package("a_b_gta5_gta5");
+    CHECK(catalog(s).cars.front().installedAt > 0);
+    std::ofstream(zero / "rvr-installed.txt") << "2000";
+    std::ofstream(other / "rvr-installed.txt") << "1000";
+    CHECK((discover(f.root) == Models{"zero", "a_b_gta5_gta5"}));
+    std::ofstream(other / "rvr-installed.txt") << "invalid";
+    CHECK(catalog(s).cars.front().installedAt > 2000);
+    std::ofstream(other / "rvr-installed.txt") << "2000";
     CHECK((discover(f.root) == Models{"a_b_gta5_gta5", "zero"}));
     const auto dir = s.imports / "a_b_gta5";
     constexpr auto id = "a_b_gta5_gta5";

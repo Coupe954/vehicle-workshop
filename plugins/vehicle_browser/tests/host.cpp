@@ -538,7 +538,10 @@ int wmain(int argc, wchar_t** argv) try {
     CHECK(registry.find_submenu(id)->title == "Vehicle Workshop");
     CHECK(!host.drawn);
 
-    for (int i = 100; i < 166; ++i) f.package("fixture_" + std::to_string(i));
+    for (int i = 100; i < 166; ++i) {
+        auto dir = f.package("fixture_" + std::to_string(i));
+        std::ofstream(dir / "rvr-installed.txt") << 1000 - i;
+    }
     png(images / "fixture_100.png", red);
     png(images / "fixture_101.png", red);
     png(images / "fixture_164.png", green);

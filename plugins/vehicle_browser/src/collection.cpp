@@ -7,6 +7,8 @@
 #include <winrt/Windows.Data.Json.h>
 #include <algorithm>
 #include <array>
+#include <charconv>
+#include <chrono>
 #include <fstream>
 #include <memory>
 #include <sstream>
@@ -70,6 +72,26 @@ std::string_view trim(std::string_view s) {
     return start == s.npos ? std::string_view{} : s.substr(start, s.find_last_not_of(spaces) - start + 1);
 }
 
+uint64_t installTime(const fs::path& dir) {
+    using namespace std::chrono;
+    const auto data = read_file(dir / "rvr-installed.txt", 32);
+    const auto stamp = trim(data);
+    if (!stamp.empty()) {
+        uint64_t ms{};
+        const auto end = stamp.data() + stamp.size();
+        const auto parsed = std::from_chars(stamp.data(), end, ms);
+        const auto now = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+        if (parsed.ec == std::errc{} && parsed.ptr == end && ms && ms <= uint64_t(now)) return ms;
+    }
+    // Packages installed by older versions only have their folder creation date.
+    WIN32_FILE_ATTRIBUTE_DATA info{};
+    if (!GetFileAttributesExW(dir.c_str(), GetFileExInfoStandard, &info)) return 0;
+    const auto created = info.ftCreationTime;
+    const auto ticks = (uint64_t(created.dwHighDateTime) << 32) | created.dwLowDateTime;
+    constexpr uint64_t epoch = 116444736000000000ULL; // FILETIME ticks at 1970-01-01
+    return ticks > epoch ? (ticks - epoch) / 10000 : 0;
+}
+
 Car package(const fs::path& dir) {
     if (!ordinary(dir, true) || !ordinary(dir / "addon", true)) return {};
     auto data = read_file(dir / "rvr-package.ini", 256 * 1024);
@@ -102,6 +124,7 @@ Car package(const fs::path& dir) {
     }
     if (!hasFiles || id.empty()) return {};
     car.id = id;
+    car.installedAt = installTime(dir);
     // Donors approximate handling, so keep road cars in one broad category.
     if (group.starts_with("cars_") || group=="cars") car.category="Cars";
     else if (group=="motorbikes") car.category="Motorcycles";
@@ -211,7 +234,11 @@ static std::vector<Car> installed(const fs::path& runner) {
         auto car = package(it->path());
         if (!car.id.empty()) cars.push_back(std::move(car));
     }
-    std::ranges::sort(cars, {}, &Car::id);
+    // The trainer and pause menu share this order. Use a stable tie-break for batch installs.
+    std::ranges::sort(cars, [](const Car& a, const Car& b) {
+        if (a.installedAt != b.installedAt) return a.installedAt > b.installedAt;
+        return a.id < b.id;
+    });
     return cars;
 }
 

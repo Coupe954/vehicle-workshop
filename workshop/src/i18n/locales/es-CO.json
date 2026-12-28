@@ -272,6 +272,17 @@
       "choose": "Elegir carpeta del juego",
       "choosing": "Eligiendo juego"
     },
+    "gameconfig": {
+      "browser": "El menú de Workshop amplía la capacidad a 512 espacios al iniciar GTA VI 1.0.2.1. Puedes usar hasta {{limit}} para vehículos de Workshop.",
+      "pending": "El menú se actualizará automáticamente cuando instales otro vehículo. Para actualizarlo ahora, abre la configuración inicial.",
+      "restore": "Tienes más de {{limit}} vehículos instalados. Actualiza el menú de Workshop o restaura un gameconfig compatible antes de iniciar GTA VI.",
+      "title": "Límite de vehículos",
+      "description": "El límite original es de {{stock}} vehículos. Para aumentarlo a {{limit}}, cierra GTA VI y elige el archivo binario gameconfig original que exportaste de la versión 1.0.2.1. Workshop instala una copia modificada en la carpeta mods de VISE.",
+      "choose": "Elegir gameconfig",
+      "active": "El gameconfig instalado tiene {{pool}} espacios para vehículos. Workshop puede usar hasta {{limit}} de ellos.",
+      "unreadable": "Workshop no pudo verificar mods/platform/data/gameconfig.zmt. El archivo no se modificó. Se usará el límite original de {{limit}} vehículos.",
+      "verifyError": "No se pudo verificar gameconfig en la carpeta de VISE seleccionada."
+    },
     "conversion": {
       "title": "Conversión",
       "status": "Empaquetado para VISE {{packaging}} · Renderizado de galería {{previews}}"

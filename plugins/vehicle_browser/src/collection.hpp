@@ -10,6 +10,7 @@ using Models = std::vector<std::string>;
 struct Car {
     std::string id, make, name;
     std::string category{"Other"};
+    std::uint64_t installedAt{};
 };
 struct Catalog {
     std::vector<Car> cars;

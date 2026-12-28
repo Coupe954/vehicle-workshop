@@ -95,6 +95,10 @@ fn register(
 }
 pub fn run(args: &[String]) -> Result<()> {
     if let [action, root, archive] = args {
+        if action == "gameconfig" {
+            install::vehicle_limit::install(Path::new(root), Path::new(archive))?;
+            return Ok(());
+        }
         if action == "arrivals" {
             return arrivals::sync(Path::new(root), Path::new(archive));
         }
