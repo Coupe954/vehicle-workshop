@@ -43,6 +43,7 @@ fn native_rig(bytes: &[u8]) -> Result<(Bones, Vec<WindowMover>)> {
             let component = |k: usize| f32::from_bits(u(bytes, offset + 4 * k));
             movers.push(WindowMover {
                 name: name.clone(),
+                guide: None,
                 translation: [4, 5, 6].map(component),
                 rotation: [0, 1, 2, 3].map(component),
             });
@@ -192,6 +193,7 @@ pub(super) struct Fit {
     pods: Option<rageconv::convert::popup::Pods>,
     hinge: Option<roof::popup::Shared>,
     spare_roof: bool,
+    windows: rageconv::gta6::window_tracks::Windows,
 }
 
 pub(super) fn select(
@@ -201,11 +203,13 @@ pub(super) fn select(
     layouts: &BTreeMap<String, Layout>,
 ) -> Result<(String, String, Fit)> {
     let src = source.join(format!("{base}_hi.yft"));
-    let input = rageconv::gta5::read_yft(if src.is_file() {
+    let mut input = rageconv::gta5::read_yft(if src.is_file() {
         src
     } else {
         source.join(format!("{base}.yft"))
     })?;
+    rageconv::convert::model_customizations::split_windows(base, &mut input.fragment.drawable);
+    let windows = || rageconv::gta6::window_tracks::Windows::measure(&input.fragment.drawable);
     let source_rig = input
         .fragment
         .drawable
@@ -266,7 +270,7 @@ pub(super) fn select(
                 && !names.iter().any(|b| b.starts_with("roof_") || b.starts_with("softtop")) {
                 rageconv::convert::model_customizations::popup_pods(base, &input.fragment.drawable)
             } else { None };
-            return Ok(("banshee".into(), get("handlingId").into(), Fit { source_layout, roof, front: front()?, pods, ..Fit::default() }));
+            return Ok(("banshee".into(), get("handlingId").into(), Fit { windows: windows(), source_layout, roof, front: front()?, pods, ..Fit::default() }));
         };
     }
     let amphib = ty == "AMPHIBIOUS_AUTOMOBILE" && class == 19;
@@ -296,7 +300,7 @@ pub(super) fn select(
         "HELI" => 5,
         "BIKE" => 7,
         "BOAT" => 9,
-        _ => return Ok(("banshee".into(), id, Fit { source_layout, roof, front: front()?, ..Fit::default() })),
+        _ => return Ok(("banshee".into(), id, Fit { windows: windows(), source_layout, roof, front: front()?, ..Fit::default() })),
     };
     let stock = Doc::stock(fs::read(vi.join(MASTER))?)?;
     let enclosed = row.is_some_and(|r| fixed_roof(r, &names));
@@ -454,7 +458,7 @@ pub(super) fn select(
             mods::paired_pods(source, base, &input.fragment.drawable, [l, r])
         }).or_else(|| rageconv::convert::model_customizations::popup_pods(base, &input.fragment.drawable))
     } else { None };
-    Ok((template, id, Fit { plane: kind == PLANE, source_layout, enclosed, roof, cabin, front, pods, hinge, spare_roof: available }))
+    Ok((template, id, Fit { windows: windows(), plane: kind == PLANE, source_layout, enclosed, roof, cabin, front, pods, hinge, spare_roof: available }))
 }
 /// The file with the car's own identity.
 ///
@@ -510,7 +514,7 @@ pub fn build(
     }
     args.extend(["--name", name, "--levels", "--textures", "embedded", "-o"].map(String::from));
     args.push(tmp.display().to_string());
-    let (t, id, Fit { plane, source_layout, enclosed, roof, cabin, front, pods, hinge, spare_roof }) = select(vi, source, base, layouts)?;
+    let (t, id, Fit { plane, source_layout, enclosed, roof, cabin, front, pods, hinge, spare_roof, windows }) = select(vi, source, base, layouts)?;
     let t = resolve_donor(vi, layouts, t, settings.donor.as_deref())?;
     let tune = &settings.values;
     let d = &layouts[&t];
@@ -524,11 +528,12 @@ pub fn build(
     let dir = vi.join("native").join(&d.group);
     let body = [dir.join(format!("{t}.zft")), dir.join(format!("hash_{:016x}.zft", h(&t)))]
         .into_iter().find(|path| path.is_file());
-    let (rig, movers) = match body {
+    let (rig, mut movers) = match body {
         Some(path) => native_rig(&fs::read(path)?)?,
         None if settings.donor.is_some() => return Err(format!("Missing stock rig for {t}").into()),
         None => Default::default(),
     };
+    windows.fit(&t, &mut movers);
     println!("workshop:Converting all three levels");
     let mut options = rageconv::convert::pipeline::parse_convert_args(&args)?;
     options.mods = mods::resolve(source, base, selected_mods)?;

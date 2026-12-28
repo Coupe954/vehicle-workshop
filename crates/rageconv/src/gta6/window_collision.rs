@@ -437,6 +437,7 @@ mod glass_tests {
 #[derive(Clone, Debug)]
 pub struct WindowMover {
     pub name: String,
+    pub guide: Option<M4>,
     pub translation: [f32; 3],
     pub rotation: [f32; 4],
 }
@@ -449,7 +450,7 @@ pub(super) fn align_movers(
     report: &mut ConversionReport,
 ) -> Result<(), String> {
     use crate::skeleton::derive::{local, set_local};
-    for WindowMover { name, translation: t, rotation: q } in targets {
+    for WindowMover { name, translation: t, rotation: q, guide } in targets {
         let Some(pane) = name.strip_suffix("_mover") else {
             continue;
         };
@@ -484,6 +485,26 @@ pub(super) fn align_movers(
         const TRANSLATE: i64 = 0x70;
         let sliding_leaf = child.flags & TRANSLATE != 0
             && !sk.bones.iter().any(|b| b.parent == wi as i64);
+        if let Some(frame) = guide {
+            use crate::skeleton::derive::{apply_plan, DerivationPlan, DerivedBone};
+            let anchor = match pane {
+                "window_lf" => "vw_guide_lf",
+                "window_rf" => "vw_guide_rf",
+                _ => continue,
+            };
+            let Some(parent) = sk.bones.get(sk.bones[mi].parent as usize) else {
+                continue;
+            };
+            let door = parent.name.clone();
+            if !sk.bones.iter().any(|b| b.name.eq_ignore_ascii_case(anchor)) {
+                let mut plan = DerivationPlan::new("native");
+                plan.bones.push(DerivedBone::new(anchor, &door, *frame, "window_guide",
+                    "door-local window travel", vec![pane.to_owned()], "measured clip", vec![]));
+                plan.reparented.push((name.clone(), door, anchor.to_owned()));
+                *sk = apply_plan(sk, &plan)?;
+                report.add("info", "skeleton", format!("Fitted {pane} travel to the door"));
+            }
+        }
         set_local(&mut sk.bones[mi], *t, *q);
         let mover = worlds_any(&sk.bones)?[mi];
         // Recompute the inverse for every changed bind frame.
@@ -814,12 +835,43 @@ mod movement_tests {
     }
 
     #[test]
+    fn guide_keeps_gull_wing_hinge_out_of_window_travel() {
+        let mut rig = rotated_window();
+        let s = std::f32::consts::FRAC_1_SQRT_2;
+        rig.bones[0].rotation = NdArray::from_f32(vec![4], &[s, 0., 0., s]);
+        let before = worlds_any(&rig.bones).unwrap();
+        let target = WindowMover {
+            guide: Some(la::EYE4),
+            name: "window_lf_mover".into(),
+            translation: [0.11, -0.97, 0.53],
+            rotation: [0., 0., 0., 1.],
+        };
+        align_movers(&mut rig, &[target], &mut ConversionReport::default()).unwrap();
+        let guide = &rig.bones[rig.bones[1].parent as usize];
+        assert_eq!(guide.name, "vw_guide_lf");
+        assert_eq!(guide.parent, 0);
+        assert_eq!(rig.bones[2].parent, 1);
+        let closed = worlds_any(&rig.bones).unwrap();
+        rig.bones[1].translation = NdArray::from_f32(vec![3], &[0.11, -0.97, 0.13]);
+        let lowered = worlds_any(&rig.bones).unwrap();
+        for i in 0..3 {
+            for j in 0..4 {
+                assert!((closed[2][i][j] - before[2][i][j]).abs() < 1e-6);
+                assert!((lowered[0][i][j] - before[0][i][j]).abs() < 1e-6);
+            }
+            let drop = if i == 2 { 0.40 } else { 0. };
+            assert!((lowered[2][i][3] - before[2][i][3] + drop).abs() < 1e-6);
+        }
+    }
+
+    #[test]
     fn sliding_leaf_uses_mover_axes_and_keeps_closed_mesh() {
         let mut rig = rotated_window();
         rig.bones[1].flags = 0x77;
         rig.bones[2].flags = 0x77;
         let before = worlds_any(&rig.bones).unwrap();
         let target = WindowMover {
+            guide: None,
             name: "window_lf_mover".into(),
             translation: [0.11, -0.97, 0.53],
             rotation: [0., 0., 0., 1.],
@@ -844,6 +896,7 @@ mod movement_tests {
         let mut rig = rotated_window();
         let original = worlds_any(&rig.bones).unwrap();
         let target = WindowMover {
+            guide: None,
             name: "window_lf_mover".into(),
             translation: [0.11, -0.97, 0.53],
             rotation: [0., 0., 0.001, 0.9999995],

@@ -696,6 +696,10 @@ fn load_body(yft: &str, o: &ConvertOptions, report: &mut ConversionReport) -> Re
 fn prepare_body(mut g5: crate::gta5::Gta5Fragment, yft: &str, o: &ConvertOptions, report: &mut ConversionReport) -> Result<crate::gta5::Gta5Fragment, String> {
     crate::convert::mods::apply_mods(&mut g5.fragment, yft, &o.mods, o.mod_cache.as_ref(), report)?;
     crate::convert::mods::hide_bones(&mut g5.fragment, &o.hidden_extras);
+    let stem = std::path::Path::new(yft).file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+    if super::model_customizations::split_windows(stem.trim_end_matches("_hi"), &mut g5.fragment.drawable) {
+        report.add("info", "geometry", "Kept fixed DeLorean glass on the gull-wing doors");
+    }
     for (li, lod) in g5.fragment.drawable.lods.iter_mut().enumerate() {
         let Some(lod) = lod else { continue };
         for (mi, model) in lod.models.iter_mut().enumerate() {

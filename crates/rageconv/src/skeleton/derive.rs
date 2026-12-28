@@ -21,7 +21,7 @@ pub const STEERED: [&str; 2] = ["lf", "rf"];
 
 pub fn role_flags(role: &str) -> i64 {
     match role {
-        "wheel_turn" | "caliper" | "brakedisc" | "plate" | "lamp" | "panel_marker" => 0x0007,
+        "wheel_turn" | "caliper" | "brakedisc" | "plate" | "lamp" | "panel_marker" | "window_guide" => 0x0007,
         "drive" | "window_mover" | "wiper_mover" => 0x0077,
         "wiper" => 0x0007,
         "door_droop" => 0x000f,
