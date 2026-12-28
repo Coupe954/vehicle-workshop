@@ -49,7 +49,27 @@ impl Windows {
                 .bones
                 .iter()
                 .position(|b| b.name.eq_ignore_ascii_case(name))?;
-            let door = crate::skeleton::derive::window_door(&sk.bones, pane)?;
+            let door = crate::skeleton::derive::window_hinge(&sk.bones, pane)?;
+            // A separate rigid door shell can be a child of the hinge.
+            // Include only door meshes, never the handle, glass or mirror.
+            let mut shell_bones = vec![door as i64];
+            for (i, b) in sk.bones.iter().enumerate() {
+                if b.parent as usize == door
+                    && matches!(
+                        b.name.to_ascii_lowercase().as_str(),
+                        "door_lf"
+                            | "door_rf"
+                            | "door_lr"
+                            | "door_rr"
+                            | "door1"
+                            | "door2"
+                            | "door3"
+                            | "door4"
+                    )
+                {
+                    shell_bones.push(i as i64);
+                }
+            }
             let mut glass = vec![];
             let mut paint = vec![];
             let mut shell = vec![];
@@ -63,11 +83,16 @@ impl Windows {
                     continue;
                 };
                 let is_glass = shader == "vehicle_vehglass";
-                let bone = if is_glass { pane } else { door };
+                let glass_bone = [pane as i64];
+                let bones = if is_glass {
+                    &glass_bone[..]
+                } else {
+                    &shell_bones[..]
+                };
                 if !g
                     .bone_palette
                     .as_ref()
-                    .is_some_and(|p| p.contains(&(bone as i64)))
+                    .is_some_and(|p| bones.iter().any(|b| p.contains(b)))
                 {
                     continue;
                 }
@@ -79,7 +104,9 @@ impl Windows {
                 }
                 let belongs = |i: usize| {
                     i < v.count()
-                        && v.palette.get(v.dominant(i) as usize) == Some(&(bone as i64))
+                        && v.palette
+                            .get(v.dominant(i) as usize)
+                            .is_some_and(|b| bones.contains(b))
                         && v.max_weight(i) == 255
                 };
                 for face in &v.faces {
@@ -129,9 +156,20 @@ impl Windows {
             } else {
                 pane.fit(&glass)
             };
-            samples.extend(glass);
-            let (angle, forward, offsets, clearance_mm) =
-                clearance::sweep(&pane, &shell, &mut samples, delta, angle);
+            samples.extend_from_slice(&glass);
+            let mut result = clearance::sweep(&pane, &shell, &mut samples, delta, angle);
+            // On steeply raked windows the fixed divider guides the front edge,
+            // but the pane also has to straighten as it enters the door.
+            if guided && result.3.is_some_and(|mm| mm < 0.) {
+                let (mut tilted, rake) = pane.fit(&glass);
+                tilted[1] = delta[1];
+                let candidate = clearance::sweep(&pane, &shell, &mut samples, tilted, rake);
+                if candidate.3 > result.3 {
+                    result = candidate;
+                    delta = tilted;
+                }
+            }
+            let (angle, forward, offsets, clearance_mm) = result;
             delta[1] = forward;
             Some(Track {
                 clearance_mm,

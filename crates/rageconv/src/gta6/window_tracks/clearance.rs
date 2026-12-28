@@ -182,12 +182,18 @@ pub(super) fn sweep(
             (1., 0.075),
             (1.1, 0.),
             (1.18, 0.),
+            (1., -0.05),
+            (1., 0.10),
+            (1., 0.125),
+            (1., 0.15),
+            (0.7, 0.),
+            (0.6, 0.),
         ] {
             if error <= -0.002 {
                 break;
             }
             let trial = angle * ratio;
-            let (miss, keys, travel) = attempt(trial, guide + dy);
+            let (miss, keys, travel) = attempt(trial, (guide + dy).clamp(-0.16, 0.16));
             if miss.is_finite() && miss < error {
                 forward = travel;
                 best = trial;

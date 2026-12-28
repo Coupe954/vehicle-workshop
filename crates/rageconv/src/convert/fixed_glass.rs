@@ -14,8 +14,29 @@ pub struct Split {
     pub changed: bool,
 }
 pub fn split_windows(base: &str, d: &mut Drawable) -> Split {
+    // A few exporters spell the bone prefix "windoiw". Normalize only a
+    // missing canonical joint attached to a door. A chassis quarter stays fixed.
+    let mut renamed = false;
+    if let Some(sk) = &mut d.skeleton {
+        for name in crate::gta6::window_tracks::PANES {
+            if sk.bones.iter().any(|b| b.name.eq_ignore_ascii_case(name)) {
+                continue;
+            }
+            let alias = name.replace("window_", "windoiw_");
+            if let Some(i) = sk
+                .bones
+                .iter()
+                .position(|b| b.name.eq_ignore_ascii_case(&alias))
+            {
+                if window_door(&sk.bones, i).is_some() {
+                    sk.bones[i].name = name.into();
+                    renamed = true;
+                }
+            }
+        }
+    }
     let mut split = Split {
-        changed: rear_quarters(d),
+        changed: rear_quarters(d) || renamed,
         ..Split::default()
     };
     let Some(sk) = &d.skeleton else {
@@ -57,9 +78,7 @@ pub fn split_windows(base: &str, d: &mut Drawable) -> Split {
                 let Some(v) = GeomView::new(g) else {
                     continue;
                 };
-                let Some(slot) = v.palette.iter().position(|&b| b == door as i64) else {
-                    continue;
-                };
+                let slot = v.palette.iter().position(|&b| b == door as i64);
                 if v.k == 0 || v.bi.len() != v.k * v.count() || v.bw.len() != v.bi.len() {
                     continue;
                 }
@@ -112,6 +131,11 @@ pub fn split_windows(base: &str, d: &mut Drawable) -> Split {
                 let Some(fixed) = fixed else {
                     continue;
                 };
+                let append = slot.is_none();
+                let slot = slot.unwrap_or(v.palette.len());
+                if slot >= 255 {
+                    continue;
+                }
                 let mut ids: Vec<_> = v.bi.iter().map(|&i| i as u16).collect();
                 for face in fixed {
                     for &i in indices[face] {
@@ -119,6 +143,9 @@ pub fn split_windows(base: &str, d: &mut Drawable) -> Split {
                     }
                 }
                 g.vertices.blend_indices = Some(NdArray::from_u16(vec![v.count(), v.k], &ids));
+                if append {
+                    g.bone_palette.as_mut().unwrap().push(door as i64);
+                }
                 split.changed = true;
                 if index < 2 {
                     split.front_vents[index] = !base.eq_ignore_ascii_case("dmc12");
@@ -186,11 +213,61 @@ impl Extent {
     }
 }
 
-fn rear_piece(faces: &[Triangle]) -> Option<(Extent, Vec<usize>)> {
+// Exporters sometimes put both sides of each pane in the same draw call.
+// Pair only matching silhouettes, independently of face order. Leave ambiguous
+// disconnected trim and extra pieces alone.
+fn pane_pair(faces: &[Triangle]) -> Option<(Vec<Vec<usize>>, usize)> {
     let mut parts = island_indices(faces);
-    if parts.len() != 2 {
-        return None;
+    if matches!(parts.len(), 2 | 3) {
+        // The default 1 mm weld can join two faces of a thin pane on
+        // only one side of a car. Retry at 0.1 mm, still requiring two pairs.
+        let fine: Vec<_> = faces
+            .iter()
+            .map(|tri| tri.map(|p| p.map(|v| v * 10.)))
+            .collect();
+        let thin = island_indices(&fine);
+        if thin.len() == 4 {
+            parts = thin;
+        }
     }
+    match parts.len() {
+        2 => return Some((parts, 1)),
+        4 => (),
+        _ => return None,
+    }
+    let bounds = |part: &[usize]| {
+        let mut low = [f32::INFINITY; 3];
+        let mut high = [f32::NEG_INFINITY; 3];
+        for p in part.iter().flat_map(|&i| faces[i]) {
+            for k in 0..3 {
+                low[k] = low[k].min(p[k]);
+                high[k] = high[k].max(p[k]);
+            }
+        }
+        [low, high]
+    };
+    let mut panes = Vec::new();
+    while let Some(mut outer) = parts.pop() {
+        let a = bounds(&outer);
+        let mut matches = parts.iter().enumerate().filter(|(_, part)| {
+            let b = bounds(part);
+            a.iter()
+                .flatten()
+                .zip(b.iter().flatten())
+                .all(|(x, y)| (x - y).abs() <= 0.015)
+        });
+        let (index, _) = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        outer.extend(parts.swap_remove(index));
+        panes.push(outer);
+    }
+    Some((panes, 2))
+}
+
+fn rear_piece(faces: &[Triangle]) -> Option<(Extent, Vec<usize>)> {
+    let (mut parts, _) = pane_pair(faces)?;
     let extent = |i: usize| Extent::new(parts[i].iter().flat_map(|&j| faces[j]));
     let a = extent(0)?;
     let b = extent(1)?;
@@ -206,10 +283,7 @@ fn rear_piece(faces: &[Triangle]) -> Option<(Extent, Vec<usize>)> {
 // A vent pane and the main pane can share the same skin weight. Only
 // detach a smaller triangular piece ahead of the main glass at the sill.
 fn front_vent(faces: &[Triangle]) -> Option<Vec<usize>> {
-    let mut pieces = island_indices(faces);
-    if pieces.len() != 2 {
-        return None;
-    }
+    let (mut pieces, layers) = pane_pair(faces)?;
     let extent = |piece: &[usize]| Extent::new(piece.iter().flat_map(|&i| faces[i]));
     let a = extent(&pieces[0])?;
     let b = extent(&pieces[1])?;
@@ -228,7 +302,7 @@ fn front_vent(faces: &[Triangle]) -> Option<Vec<usize>> {
             ((b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1])).abs() * 0.5
         })
         .sum();
-    let fill = area / (small.width() * small.height());
+    let fill = area / (small.width() * small.height() * layers as f32);
     (0.3..0.74).contains(&fill).then(|| pieces.swap_remove(i))
 }
 
@@ -306,12 +380,90 @@ mod tests {
     use super::*;
 
     #[test]
+    fn misspelled_joint_must_be_on_a_door_and_unambiguous() {
+        use crate::skeleton::derive::plate_tests::{bone, car};
+        let mut d = car(
+            vec![],
+            vec![
+                bone("chassis", -1, [0.; 3]),
+                bone("door_dside_f", 0, [0.; 3]),
+                bone("windoiw_lf", 1, [0.; 3]),
+                bone("windoiw_lr", 0, [0.; 3]),
+                bone("door_pside_f", 0, [0.; 3]),
+                bone("windoiw_rf", 4, [0.; 3]),
+                bone("window_rf", 4, [0.; 3]),
+            ],
+        );
+        assert!(split_windows("test", &mut d).changed);
+        let bones = &d.skeleton.as_ref().unwrap().bones;
+        assert_eq!(bones[2].name, "window_lf");
+        assert_eq!(bones[3].name, "windoiw_lr");
+        assert_eq!(bones[5].name, "windoiw_rf");
+        assert!(!split_windows("test", &mut d).changed);
+    }
+
+    #[test]
+    fn fixed_pane_can_add_its_door_to_a_glass_only_palette() {
+        use crate::skeleton::derive::plate_tests::{bone, car};
+        let mut g = crate::ir::Geometry {
+            shader_index: 0,
+            bone_palette: Some(vec![2]),
+            ..Default::default()
+        };
+        let points = [
+            [0.8, -1.05, 0.43],
+            [0.8, -0.43, 0.43],
+            [0.64, -0.5, 0.78],
+            [0.8, -1.42, 0.45],
+            [0.8, -1.04, 0.45],
+            [0.64, -1.06, 0.73],
+        ];
+        g.vertices.positions = NdArray::from_f32(vec![6, 3], points.as_flattened());
+        g.vertices.blend_indices = Some(NdArray::from_u8(vec![6, 1], &[0; 6]));
+        g.vertices.blend_weights = Some(NdArray::from_u8(vec![6, 1], &[255; 6]));
+        g.indices = NdArray::from_u16(vec![6], &[0, 1, 2, 3, 4, 5]);
+        let mut d = car(
+            vec![g],
+            vec![
+                bone("chassis", -1, [0.; 3]),
+                bone("door_pside_r", 0, [0.; 3]),
+                bone("window_rr", 1, [0.; 3]),
+            ],
+        );
+        d.shaders[0].name = Some("vehicle_vehglass".into());
+        assert!(split_windows("test", &mut d).changed);
+        let v = GeomView::new(&d.lods[0].as_ref().unwrap().models[0].geometries[0]).unwrap();
+        for i in 0..6 {
+            assert_eq!(v.dominant_bone(i), if i < 3 { 2 } else { 1 });
+        }
+    }
+
+    #[test]
     fn only_the_separate_front_triangle_is_fixed() {
         let main = [[0.7, -0.58, 0.34], [0.7, 0.07, 0.34], [0.58, -0.04, 0.66]];
         let vent = [[0.7, 0.10, 0.34], [0.7, 0.35, 0.35], [0.59, 0.004, 0.62]];
         assert_eq!(front_vent(&[vent, main]), Some(vec![0]));
         assert_eq!(front_vent(&[main, vent]), Some(vec![1]));
         assert_eq!(front_vent(&[main]), None);
+        let inner = |tri: Triangle| tri.map(|[x, y, z]| [x - 0.006, y, z]);
+        let mut fixed = front_vent(&[main, inner(vent), inner(main), vent]).unwrap();
+        fixed.sort_unstable();
+        assert_eq!(fixed, [1, 3]);
+        // Both surfaces merge with a 1 mm weld, even though the area is doubled.
+        let thin = |tri: Triangle| tri.map(|[x, y, z]| [x - 0.0003, y, z]);
+        assert_eq!(
+            front_vent(&[main, thin(main), vent, thin(vent)])
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(front_vent(&[
+            main,
+            inner(vent),
+            inner(main),
+            vent.map(|[x, y, z]| [x + 0.1, y, z])
+        ])
+        .is_none());
         assert_eq!(
             front_vent(&[main, vent.map(|[x, y, z]| [x, y - 1., z])]),
             None
@@ -328,6 +480,12 @@ mod tests {
         assert_eq!(rear_piece(&[slider, quarter]).unwrap().1, vec![1]);
         assert_eq!(rear_piece(&[quarter, slider]).unwrap().1, vec![0]);
         assert!(rear_piece(&[slider]).is_none());
+        let inner = |tri: Triangle| tri.map(|[x, y, z]| [x - 0.006, y, z]);
+        let mut fixed = rear_piece(&[quarter, slider, inner(slider), inner(quarter)])
+            .unwrap()
+            .1;
+        fixed.sort_unstable();
+        assert_eq!(fixed, [0, 3]);
     }
     #[test]
     fn rear_quarter_must_be_smaller_and_share_a_sill() {
