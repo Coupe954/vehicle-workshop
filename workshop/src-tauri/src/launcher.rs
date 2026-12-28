@@ -276,6 +276,10 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
                 copy_file(&dir.join(f), &out.join(f))?;
             }
         }
+        if name == super::time_machine::MODEL && dir.join(super::time_machine::PACK).try_exists()? {
+            let audio = super::time_machine::read_pack(&dir.join(super::time_machine::PACK))?;
+            fs::write(out.join(super::time_machine::PACK), audio)?;
+        }
         let ini = fs::read_to_string(out.join("rvr-package.ini"))?;
         if info["records"][name]["clean_spawn"] == true {
             clean_models.push(name);
@@ -466,6 +470,10 @@ fn publish(src: &Path, root: &Path) -> io::Result<usize> {
     let tmp = temp.path();
     let n = stage(src, tmp, mods)?;
     let mut paths = Vec::new();
+    let car = tmp.join("stream/vehicles").join(super::time_machine::MODEL);
+    if car.is_dir() {
+        super::time_machine::stage(mods, tmp, Some(&car), &mut paths)?;
+    }
     let report = json(&tmp.join(REPORT))?;
     for file in [popups::SCRIPT, vehicle_scripts::CLEAN_SCRIPT] {
         if !tmp.join(file).is_file() { continue; }

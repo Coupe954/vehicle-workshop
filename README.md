@@ -53,6 +53,8 @@ Workshop checks prepared files when you install a vehicle. If the saved conversi
 
 On **Import vehicle**, drop a trusted ZIP, 7z or RAR archive onto the window or choose **Browse files**. Look for matching files like `demo.yft` and `demo.ytd`. If the archive contains several vehicles, select the ones you want and click **Import**.
 
+For the [DeLorean time machine](tools/delorean/README.md), drop the original Back to the Future V 2.3.2 OIV or a ZIP containing it into Workshop and install `dmc12_gta5`. Enable the VISE Luau plugin before driving.
+
 If the archive contains a separate ZIP for each vehicle, drop the outer archive directly. Workshop reads one level of nested ZIPs and keeps each vehicle package's files separate. For deeper nesting, extract the individual vehicle ZIPs and open them one at a time.
 
 **Retractable roofs** work automatically when the mod includes a compatible GTA V roof animation. For loose imports, select the matching `.ycd` and `vehicles.meta` alongside the vehicle files. With the engine running, use **Convertible Top** in Vehicle Controls. A roof provided only as a tuning part has no animation to convert.

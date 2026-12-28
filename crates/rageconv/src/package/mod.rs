@@ -1,3 +1,5 @@
+#[path = "../../../../shared/time_machine.rs"]
+mod time_machine;
 mod arrivals;
 mod document;
 mod donors;

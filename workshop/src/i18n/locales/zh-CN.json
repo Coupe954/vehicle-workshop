@@ -50,14 +50,14 @@
     "backgroundTasks": "后台任务"
   },
   "import": {
-    "dropPrompt": "将 ZIP、7z、RAR 或载具文件拖放到此处",
+    "dropPrompt": "将 ZIP、OIV、7z、RAR 或载具文件拖放到此处",
     "browseFiles": "浏览文件",
     "supportedFormats": "支持 GTA V 附加 RPF 或散装 .yft、.ytd、.meta 载具文件。",
     "heroTitle": "导入载具",
     "readyToImport": "准备导入",
     "heroCaption": "本地库 · 不修改游戏原文件",
     "importsHeading": "已导入",
-    "dropSingleArchive": "每次请仅拖放一个 ZIP、7z 或 RAR 压缩包。",
+    "dropSingleArchive": "每次请仅拖放一个 ZIP、OIV、7z 或 RAR 压缩包。",
     "openingArchive": "正在打开压缩包",
     "findingVehicles": "正在查找载具…",
     "importingVehicles": "正在导入载具…",

@@ -1,8 +1,24 @@
-# DeLorean flight prototype
+# DeLorean time machine
+
+## Install with Vehicle Workshop
+
+Use the Windows build from the `delorean` branch and a runner with VISE, vise-vfs and vise-luau enabled. Close the game. Drop the original **Back to the Future V 2.3.2** `.oiv` or a ZIP containing it into Workshop. Select **Install** for `dmc12_gta5`, or rebuild it if you already have the manual test version. Keep all files from the Workshop distribution together.
+
+Workshop uses the car, twelve kit parts, textures, metadata and sound effects from your copy of the mod. It generates the flight loops locally. Workshop supplies its own scripts and wheel plugin. No OpenIV installation, Python, modified VISE core or GTA V scripts are required. Other versions and loose vehicle files do not activate this profile.
+
+* Spawn from the Workshop pause menu or press **U** on foot on clear pavement to spawn and enter.
+* **B** or **L3** toggles flight or landing. Pull the left stick back to climb and push forward to descend. Use **RT / LT** for throttle and reverse, **RB** to boost. Keyboard controls are **W / S**, **A / D**, **Page Up / Page Down** and **Shift**.
+* **O** operates the doors while stopped. **M** toggles the cabin light.
+* Tap **D-pad Down** or **Y** to select a destination. Hold **D-pad Up** or press **T** to arm or cancel. Drive or fly forward at **88 mph** to jump. **N** opens the destination keypad. Enter `MMDDYYYYhhmm` and confirm with **Enter**. The jump changes the game clock and date, within the game's supported range.
+* Land over clear ground. The wheels deploy near touchdown. Stay in the car until it has landed.
+
+Removing the car through Workshop removes the unchanged runtime files it installed. Existing manual files and edited scripts are preserved. The private test controls below, including player protection and pedestrian suppression, are excluded from Workshop installs.
+
+## Private development launcher
 
 This is a local test of the supplied Back to the Future V 2.3.2 car on the VISE 1.0.2.1 profile. The launcher expects the prepared files in `work/bttf-check/runner` on this PC. A clean Git checkout alone cannot launch the car.
 
-## Drive
+### Drive in the private profile
 
 Close any other VODKA session. Double-click **Drive DeLorean.cmd** or run the following from the vehicle-workshop directory.
 

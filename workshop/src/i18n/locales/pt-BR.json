@@ -50,14 +50,14 @@
     "backgroundTasks": "Tarefas em segundo plano"
   },
   "import": {
-    "dropPrompt": "Solte aqui um ZIP, 7z, RAR ou os arquivos de um veículo",
+    "dropPrompt": "Solte aqui um ZIP, OIV, 7z, RAR ou os arquivos de um veículo",
     "browseFiles": "Procurar arquivos",
     "supportedFormats": "RPF de um complemento do GTA V ou arquivos .yft, .ytd e .meta avulsos.",
     "heroTitle": "Importar veículo",
     "readyToImport": "PRONTO PARA IMPORTAR",
     "heroCaption": "Biblioteca local · Sem alterações nos arquivos do jogo",
     "importsHeading": "Importações",
-    "dropSingleArchive": "Solte um arquivo ZIP, 7z ou RAR por vez.",
+    "dropSingleArchive": "Solte um arquivo ZIP, OIV, 7z ou RAR por vez.",
     "openingArchive": "Abrindo arquivo",
     "findingVehicles": "Procurando veículos…",
     "importingVehicles": "Importando veículos…",

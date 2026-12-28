@@ -7,6 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 use tauri::Manager;
+#[path = "../../../shared/time_machine.rs"]
+mod time_machine;
 mod archive;
 mod stock;
 mod references;
@@ -620,7 +622,7 @@ async fn choose(app: tauri::AppHandle, folder: bool) -> Result<Option<PathBuf>> 
         Ok(None)
     } else {
         Ok(dialog
-            .add_filter("Vehicle archive", &["zip", "7z", "rar"])
+            .add_filter("Vehicle archive", &["zip", "oiv", "7z", "rar"])
             .pick_file()
             .await
             .map(|f| f.path().into()))
@@ -630,8 +632,8 @@ async fn choose(app: tauri::AppHandle, folder: bool) -> Result<Option<PathBuf>> 
 #[tauri::command]
 async fn choose_import_files() -> Result<Option<Vec<PathBuf>>> {
     Ok(rfd::AsyncFileDialog::new()
-        .add_filter("Vehicle files", &["zip", "7z", "rar", "rpf", "yft", "ytd", "ycd", "meta"])
-        .add_filter("Vehicle archive", &["zip", "7z", "rar"])
+        .add_filter("Vehicle files", &["zip", "oiv", "7z", "rar", "rpf", "yft", "ytd", "ycd", "meta"])
+        .add_filter("Vehicle archive", &["zip", "oiv", "7z", "rar"])
         .add_filter("Loose vehicle files", &["rpf", "yft", "ytd", "ycd", "meta"])
         .pick_files()
         .await

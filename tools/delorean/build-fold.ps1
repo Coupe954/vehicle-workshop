@@ -1,8 +1,9 @@
+param([string]$OutputDirectory)
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path "$PSScriptRoot\..\..").Path
 $sdk="$repo\work\vise-sdk"
 $src="$sdk\plugins\vise-menu\src"
-$out="$repo\work\bttf-check\fold"
+$out=if ($OutputDirectory) { $OutputDirectory } else { "$repo\work\bttf-check\fold" }
 New-Item -ItemType Directory -Force -Path $out |Out-Null
 # Use a private copy. The ordinary menu's tuning bounds must stay unchanged.
 $header=Get-Content "$src\vehicle_handling.hpp" -Raw
@@ -30,11 +31,11 @@ $backend=$backend.Replace('kSlots = 8u;', 'kSlots = 24u;')
 $backend=$backend.Replace($observe, "auto& cache = wheel_regions;`n    cache.clear();`n    std::array<uintptr_t, 4> wheel_ptrs{};")
 Set-Content "$out\vehicle_handling.cpp" $backend -Encoding utf8
 Copy-Item "$PSScriptRoot\fold.cpp" $out -Force
-$vswhere="\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+$vswhere="${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $install=& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 $setup="$install\VC\Auxiliary\Build\vcvars64.bat"
 Push-Location $out
 try {
-    cmd.exe /d /c "call ""$setup"" >nul && cl /nologo /LD /MD /std:c++20 /utf-8 /O2 /EHsc /DNOMINMAX /I""$sdk\sdk\include"" /I""$src"" fold.cpp vehicle_handling.cpp /link /OUT:dmc-fold.asi"
+    cmd.exe /d /c "call ""$setup"" >nul && cl /nologo /LD /MT /std:c++20 /utf-8 /O2 /EHsc /DNOMINMAX /I""$sdk\sdk\include"" /I""$src"" fold.cpp vehicle_handling.cpp /link /OUT:dmc-fold.asi"
     if($LASTEXITCODE){throw 'Wheel plugin build failed'}
 } finally {Pop-Location}
