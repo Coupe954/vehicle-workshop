@@ -12,6 +12,7 @@ pub mod lamps;
 pub mod lens_colour;
 pub mod lenses;
 pub mod model_customizations;
+pub mod fixed_glass;
 pub mod mods;
 pub mod pipeline;
 pub mod plates;

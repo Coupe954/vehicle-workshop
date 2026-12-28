@@ -1,15 +1,10 @@
 //! The DMC-12's two glass surfaces share one window joint, but only
 //! the small toll window slides. Keep the surround on the gull-wing door.
-use crate::{
-    gta6::island_indices,
-    ir::Drawable,
-    skeleton::derive::{window_door, GeomView},
-    value::NdArray,
-};
+use crate::gta6::island_indices;
 
 type Triangle = [[f32; 3]; 3];
 
-fn surround(faces: &[Triangle]) -> Option<Vec<usize>> {
+pub(crate) fn surround(faces: &[Triangle]) -> Option<Vec<usize>> {
     let mut fixed = vec![];
     let mut inset = false;
     for piece in island_indices(faces) {
@@ -35,76 +30,6 @@ fn surround(faces: &[Triangle]) -> Option<Vec<usize>> {
         }
     }
     (inset && !fixed.is_empty()).then_some(fixed)
-}
-
-pub fn split_windows(base: &str, d: &mut Drawable) -> bool {
-    if !base.eq_ignore_ascii_case("dmc12") {
-        return false;
-    }
-    let Some(sk) = &d.skeleton else {
-        return false;
-    };
-    let mut changed = false;
-    for name in ["window_lf", "window_rf"] {
-        let Some(pane) = sk
-            .bones
-            .iter()
-            .position(|b| b.name.eq_ignore_ascii_case(name))
-        else {
-            continue;
-        };
-        let Some(door) = window_door(&sk.bones, pane) else {
-            continue;
-        };
-        for g in d
-            .lods
-            .iter_mut()
-            .flatten()
-            .flat_map(|l| &mut l.models)
-            .flat_map(|m| &mut m.geometries)
-        {
-            if d.shaders
-                .get(g.shader_index as usize)
-                .and_then(|s| s.name.as_deref())
-                != Some("vehicle_vehglass")
-            {
-                continue;
-            }
-            let Some(v) = GeomView::new(g) else {
-                continue;
-            };
-            let Some(slot) = v.palette.iter().position(|&b| b == door as i64) else {
-                continue;
-            };
-            if v.k == 0 || v.bi.len() != v.k * v.count() || v.bw.len() != v.bi.len() {
-                continue;
-            }
-            let indices: Vec<_> = v
-                .faces
-                .iter()
-                .filter(|f| {
-                    f.iter().all(|&i| {
-                        i < v.count()
-                            && v.max_weight(i) == 255
-                            && v.palette.get(v.dominant(i) as usize) == Some(&(pane as i64))
-                    })
-                })
-                .collect();
-            let faces: Vec<_> = indices.iter().map(|f| f.map(|i| v.positions[i])).collect();
-            let Some(fixed) = surround(&faces) else {
-                continue;
-            };
-            let mut ids: Vec<_> = v.bi.iter().map(|&i| i as u16).collect();
-            for face in fixed {
-                for &i in indices[face] {
-                    ids[i * v.k + v.argmax(i)] = slot as u16;
-                }
-            }
-            g.vertices.blend_indices = Some(NdArray::from_u16(vec![v.count(), v.k], &ids));
-            changed = true;
-        }
-    }
-    changed
 }
 
 #[cfg(test)]

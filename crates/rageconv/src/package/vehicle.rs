@@ -1,8 +1,16 @@
 use super::*;
-use rageconv::{container::rsc8::Rsc8, convert::signals::Beams, gta6::window_collision::WindowMover, hashes::bone_tag};
+use rageconv::{container::rsc8::Rsc8, convert::signals::Beams, hashes::bone_tag};
 type Bones = HashMap<String, (u32, String)>;
 pub(super) fn native(bytes: &[u8]) -> Result<Bones> {
-    Ok(native_rig(bytes)?.0)
+    let (names, _) = joints(bytes)?;
+    Ok(names.iter()
+        .map(|(k, v, i)| {
+            (
+                k.clone(),
+                (*v, names.get(*i).map(|r| r.0.clone()).unwrap_or_default()),
+            )
+        })
+        .collect())
 }
 /// Name, tag and parent of every joint in the virtual data of a body file, and where the table of joints starts.
 fn joints(bytes: &[u8]) -> Result<(Vec<(String, u32, usize)>, usize)> {
@@ -32,32 +40,6 @@ fn joints(bytes: &[u8]) -> Result<(Vec<(String, u32, usize)>, usize)> {
         ));
     }
     Ok((names, a))
-}
-fn native_rig(bytes: &[u8]) -> Result<(Bones, Vec<WindowMover>)> {
-    let (names, a) = joints(bytes)?;
-    let mut movers = vec![];
-    for (index, (name, _, parent)) in names.iter().enumerate() {
-        let Some((door, _, _)) = names.get(*parent) else { continue };
-        if name.starts_with("window_") && name.ends_with("_mover") && door.starts_with("door_") {
-            let offset = a + 80 * index;
-            let component = |k: usize| f32::from_bits(u(bytes, offset + 4 * k));
-            movers.push(WindowMover {
-                name: name.clone(),
-                guide: None,
-                translation: [4, 5, 6].map(component),
-                rotation: [0, 1, 2, 3].map(component),
-            });
-        }
-    }
-    Ok((names
-        .iter()
-        .map(|(k, v, i)| {
-            (
-                k.clone(),
-                (*v, names.get(*i).map(|r| r.0.clone()).unwrap_or_default()),
-            )
-        })
-        .collect(), movers))
 }
 // Only override a donor's removable top when the source describes an
 // enclosed car. Missing metadata and movable roofs keep donor behavior.
@@ -208,8 +190,8 @@ pub(super) fn select(
     } else {
         source.join(format!("{base}.yft"))
     })?;
-    rageconv::convert::model_customizations::split_windows(base, &mut input.fragment.drawable);
-    let windows = || rageconv::gta6::window_tracks::Windows::measure(&input.fragment.drawable);
+    let split = rageconv::convert::fixed_glass::split_windows(base, &mut input.fragment.drawable);
+    let windows = || rageconv::gta6::window_tracks::Windows::measure(&input.fragment.drawable, split.front_vents);
     let source_rig = input
         .fragment
         .drawable
@@ -514,7 +496,7 @@ pub fn build(
     }
     args.extend(["--name", name, "--levels", "--textures", "embedded", "-o"].map(String::from));
     args.push(tmp.display().to_string());
-    let (t, id, Fit { plane, source_layout, enclosed, roof, cabin, front, pods, hinge, spare_roof, windows }) = select(vi, source, base, layouts)?;
+    let (t, id, Fit { plane, source_layout, enclosed, roof, cabin, front, pods, hinge, spare_roof, mut windows }) = select(vi, source, base, layouts)?;
     let t = resolve_donor(vi, layouts, t, settings.donor.as_deref())?;
     let tune = &settings.values;
     let d = &layouts[&t];
@@ -528,12 +510,12 @@ pub fn build(
     let dir = vi.join("native").join(&d.group);
     let body = [dir.join(format!("{t}.zft")), dir.join(format!("hash_{:016x}.zft", h(&t)))]
         .into_iter().find(|path| path.is_file());
-    let (rig, mut movers) = match body {
-        Some(path) => native_rig(&fs::read(path)?)?,
+    let rig = match body {
+        Some(path) => native(&fs::read(path)?)?,
         None if settings.donor.is_some() => return Err(format!("Missing stock rig for {t}").into()),
         None => Default::default(),
     };
-    windows.fit(&t, &mut movers);
+    let movers = if car { windows.movers() } else { vec![] };
     println!("workshop:Converting all three levels");
     let mut options = rageconv::convert::pipeline::parse_convert_args(&args)?;
     options.mods = mods::resolve(source, base, selected_mods)?;
@@ -642,6 +624,13 @@ pub fn build(
         // The game addresses the joints of all three files by number and crashes when a number does not exist.
         let mut body = data.virtual_();
         let (own, table) = joints(&body)?;
+        // Never bind a controller to a missing or authored nonstandard mover.
+        for (pane, track) in rageconv::gta6::window_tracks::PANES.iter().zip(&mut windows.0) {
+            let mover = format!("{pane}_mover");
+            if !own.iter().any(|(name, _, parent)| name == pane && own.get(*parent).is_some_and(|p| p.0 == mover)) {
+                *track = None;
+            }
+        }
         if car && s.is_empty() {
             if let Some(src) = &roof {
                 let dict = format!("va_{name}");
@@ -791,6 +780,9 @@ pub fn build(
     fs::write(folder.join("rvr-delta.txt"), &delta)?;
     let mut ini=format!("[package]\nformat = 1\nname = {name}\nmodel_hash64 = {:016x}\ntitle_build = 1.0.2.1\ntemplate = {t}\nclass = {}\nhandling = {handling}\nconverter = rageconv\n",h(name),d.group);
     ini += &format!("workshop_version = {}\n", install::workshop_version()?);
+    if car && windows.0.iter().any(Option::is_some) {
+        ini += &format!("window_tracks = {}\n", serde_json::to_string(&windows)?);
+    }
     if let Some(axles) = axles {
         ini += &format!("wheel_axles = {}\n", serde_json::to_string(&axles)?);
     }

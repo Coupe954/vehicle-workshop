@@ -1,14 +1,31 @@
-//! Fit the native front-window animation to each imported pane.
-//! The clip writes *absolute* mover transforms. A fixed frame under the
-//! source door redirects that travel without changing the door's hinge.
+//! Door-local tracks for RAGE's independent window controls.
+mod clearance;
 use super::window_collision::WindowMover;
 use crate::{
     ir::Drawable,
-    skeleton::la::{self, M4},
+    skeleton::{derive::worlds_any, la},
 };
+use serde::{Deserialize, Serialize};
 
-#[derive(Default)]
-pub struct Windows([Option<Pane>; 2]);
+pub const PANES: [&str; 4] = ["window_lf", "window_rf", "window_lr", "window_rr"];
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct Windows(pub [Option<Track>; 4]);
+
+#[derive(Serialize, Deserialize)]
+pub struct Track {
+    pub closed: [f32; 3],
+    pub delta: [f32; 3],
+    /// Axis times angle (radians) in the door frame.
+    #[serde(default)]
+    pub tilt: [f32; 3],
+    /// Lateral trim corrections at each of the five rig keys, in door space.
+    #[serde(default)]
+    pub offsets: [[f32; 3]; 5],
+    /// Worst sampled clearance below the sill. Absent if the mesh had no usable cavity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clearance_mm: Option<f32>,
+}
 
 struct Pane {
     sill: [f64; 3],
@@ -17,14 +34,17 @@ struct Pane {
 }
 
 impl Windows {
-    pub fn measure(d: &Drawable) -> Self {
+    pub fn measure(d: &Drawable, front_vents: [bool; 2]) -> Self {
         let Some(sk) = &d.skeleton else {
             return Self::default();
         };
         let Some(lod) = d.lods.iter().flatten().next() else {
             return Self::default();
         };
-        Self(["window_lf", "window_rf"].map(|name| {
+        let Ok(worlds) = worlds_any(&sk.bones) else {
+            return Self::default();
+        };
+        Self(PANES.map(|name| {
             let pane = sk
                 .bones
                 .iter()
@@ -32,6 +52,8 @@ impl Windows {
             let door = crate::skeleton::derive::window_door(&sk.bones, pane)?;
             let mut glass = vec![];
             let mut paint = vec![];
+            let mut shell = vec![];
+            let mut samples = vec![];
             for g in lod.models.iter().flat_map(|m| &m.geometries) {
                 let Some(shader) = d
                     .shaders
@@ -40,52 +62,98 @@ impl Windows {
                 else {
                     continue;
                 };
-                let (bone, out) = if shader == "vehicle_vehglass" {
-                    (pane, &mut glass)
-                } else if shader.starts_with("vehicle_paint") {
-                    (door, &mut paint)
-                } else {
-                    continue;
-                };
-                let Some(slot) = g
+                let is_glass = shader == "vehicle_vehglass";
+                let bone = if is_glass { pane } else { door };
+                if !g
                     .bone_palette
                     .as_ref()
-                    .and_then(|v| v.iter().position(|&b| b == bone as i64))
-                else {
-                    continue;
-                };
-                let v = &g.vertices;
-                let (Some(bi), Some(bw)) = (&v.blend_indices, &v.blend_weights) else {
-                    continue;
-                };
-                let stride = bi.shape.get(1).copied().unwrap_or(1);
-                if stride == 0 {
+                    .is_some_and(|p| p.contains(&(bone as i64)))
+                {
                     continue;
                 }
-                for i in 0..(v.positions.size() / 3).min(bi.size().min(bw.size()) / stride) {
-                    if (0..stride).any(|j| {
-                        bi.get_int(i * stride + j) == slot as i128
-                            && bw.get_int(i * stride + j) == 255
-                    }) {
-                        out.push([0, 1, 2].map(|j| v.positions.get_f64(i * 3 + j)));
+                let Some(v) = crate::skeleton::derive::GeomView::new(g) else {
+                    continue;
+                };
+                if v.k == 0 || v.count() > v.bi.len().min(v.bw.len()) / v.k {
+                    continue;
+                }
+                let belongs = |i: usize| {
+                    i < v.count()
+                        && v.palette.get(v.dominant(i) as usize) == Some(&(bone as i64))
+                        && v.max_weight(i) == 255
+                };
+                for face in &v.faces {
+                    if !face.iter().all(|&i| belongs(i)) {
+                        continue;
+                    }
+                    let tri = face.map(|i| v.positions[i].map(f64::from));
+                    if !tri.iter().flatten().all(|x| x.is_finite()) {
+                        continue;
+                    }
+                    if is_glass {
+                        glass.extend(tri);
+                        for j in 0..3 {
+                            samples
+                                .push([0, 1, 2].map(|k| (tri[j][k] + tri[(j + 1) % 3][k]) * 0.5));
+                        }
+                        samples.push([0, 1, 2].map(|k| (tri[0][k] + tri[1][k] + tri[2][k]) / 3.));
+                    } else {
+                        shell.push(tri);
+                        if shader.starts_with("vehicle_paint") {
+                            paint.extend(tri);
+                        }
                     }
                 }
             }
-            Pane::measure(&glass, &paint, if name == "window_lf" { -1. } else { 1. })
+            glass.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap());
+            glass.dedup();
+            let pane = Pane::measure(
+                &glass,
+                &paint,
+                if name.starts_with("window_l") {
+                    -1.
+                } else {
+                    1.
+                },
+            )?;
+            let inverse = la::try_inv4(&worlds[door]).ok()?;
+            let to_local = |v| la::matvec3(&la::rot3(&inverse), v);
+            let center = to_local(pane.sill);
+            let guided = match name {
+                "window_lf" => front_vents[0],
+                "window_rf" => front_vents[1],
+                _ => false,
+            };
+            let (mut delta, angle) = if guided {
+                (pane.along_divider(&glass), 0.)
+            } else {
+                pane.fit(&glass)
+            };
+            samples.extend(glass);
+            let (angle, forward, offsets, clearance_mm) =
+                clearance::sweep(&pane, &shell, &mut samples, delta, angle);
+            delta[1] = forward;
+            Some(Track {
+                clearance_mm,
+                offsets: offsets.map(|x| to_local([x, 0., 0.]).map(|v| v as f32)),
+                closed: [0, 1, 2].map(|i| (center[i] + inverse[i][3]) as f32),
+                delta: to_local(delta).map(|v| v as f32),
+                tilt: to_local([0., angle, 0.]).map(|v| v as f32),
+            })
         }))
     }
-
-    pub fn fit(&self, donor: &str, targets: &mut [WindowMover]) {
-        for target in targets {
-            let side = match target.name.as_str() {
-                "window_lf_mover" => 0,
-                "window_rf_mover" => 1,
-                _ => continue,
-            };
-            if let Some(pane) = &self.0[side] {
-                target.guide = pane.guide(donor, target.translation.map(f64::from));
-            }
-        }
+    pub fn movers(&self) -> Vec<WindowMover> {
+        PANES
+            .into_iter()
+            .zip(&self.0)
+            .filter_map(|(name, track)| {
+                Some(WindowMover {
+                    name: format!("{name}_mover"),
+                    translation: track.as_ref()?.closed,
+                    rotation: [0., 0., 0., 1.],
+                })
+            })
+            .collect()
     }
 }
 
@@ -103,8 +171,8 @@ impl Pane {
             }
         }
         let h = hi[2] - lo[2];
-        if !(0.13..=0.6).contains(&h)
-            || !(0.30..=1.8).contains(&(hi[1] - lo[1]))
+        if !(0.08..=0.85).contains(&h)
+            || !(0.15..=2.1).contains(&(hi[1] - lo[1]))
             || hi[0] - lo[0] > 0.45
             || lo[0] * side < 0.25
             || hi[0] * side < 0.25
@@ -129,189 +197,107 @@ impl Pane {
         })
     }
 
-    fn guide(&self, donor: &str, closed: [f64; 3]) -> Option<M4> {
-        // Measured door-local displacement (metres) and rotation around Y
-        // (radians) from the raised to lowered pose in 1.0.2.1. Right mirrors left.
-        let (out, forward, down, angle): (f64, f64, f64, f64) = match donor {
-            "banshee" => (0.127, 0.288, 0.315, 0.037),
-            "dominator" => (0.120, 0.102, 0.330, 0.305),
-            _ => return None,
+    // A fixed vent has a slanted divider. Trace the front edge of the
+    // remaining glass so a partial roll doesn't leave a gap by the post.
+    fn along_divider(&self, glass: &[[f64; 3]]) -> [f64; 3] {
+        let edge = |h: f64| {
+            glass
+                .iter()
+                .filter(|p| (p[2] - self.sill[2] - h).abs() < 0.04 * self.height)
+                .max_by(|a, b| a[1].total_cmp(&b[1]))
         };
+        let (Some(low), Some(high)) = (edge(0.), edge(self.height)) else {
+            return self.travel();
+        };
+        let distance = self.height + 0.025;
+        let ratio = distance / (high[2] - low[2]);
+        let forward = (low[1] - high[1]) * ratio;
+        if forward.abs() > self.height * 0.5 {
+            return self.travel();
+        }
+        let limit = self.room * 0.7;
+        [
+            ((low[0] - high[0]) * ratio).clamp(-limit, limit),
+            forward,
+            -distance,
+        ]
+    }
+    // Estimate the lean of the pane from its cross section. As the top
+    // passes through the sill it must lie between the two door skins.
+    // Use the sill as pivot and compensate for the increase in height
+    // as the pane straightens. Short inset windows slide in their guides.
+    fn fit(&self, glass: &[[f64; 3]]) -> ([f64; 3], f64) {
         let side = self.sill[0].signum();
-        // Move the lower edge just inside the door. For a tilting pane the
-        // top swings outward and rises relative to the lower edge.
-        // The tilting clip also swings outward mid-stroke, particularly
-        // at the narrow lip above a flared door. Reserve space for that
-        // sweep even if there is ample clearance lower down.
-        let sweep = if donor == "dominator" {
-            self.height * angle.sin() * 0.6
+        let mean = |i: usize| glass.iter().map(|p| p[i]).sum::<f64>() / glass.len() as f64;
+        let (x, z) = (mean(0), mean(2));
+        let slope = glass.iter().map(|p| (p[0] - x) * (p[2] - z)).sum::<f64>()
+            / glass
+                .iter()
+                .map(|p| (p[2] - z).powi(2))
+                .sum::<f64>()
+                .max(1e-8);
+        let lean = (-side * slope).atan().clamp(0., 0.52);
+        let short = self.height < 0.2;
+        let angle = if short { 0. } else { side * lean * 0.8 };
+        let room = if short {
+            self.room.max(self.height * 0.5)
         } else {
-            0.
+            self.room
         };
-        let drift = (self.room * 0.50 - sweep).clamp(0.012, 0.065);
+        let shift = (lean.tan() * self.height * if short { 0.68 } else { 0.35 }).min(room * 0.58);
         let (sin, cos) = angle.sin_cos();
-        let drop = self.height + 0.025 + sin * self.height * 0.65;
-        let travel = drop.hypot(drift);
-        // A horizontal offset of the pivot changes the arc length at the
-        // lower edge. Keep the pivot close to the glass for shallow rotations.
-        let reach = |lever: f64| {
-            (out + (cos - 1.) * lever)
-                .hypot(forward)
-                .hypot(down + sin * lever)
-        };
-        // A short inset pane needs a pivot on the opposite side of the
-        // glass to shorten the native stroke. Stay on the monotone arc.
-        let mut lo = if self.height < 0.16 && donor == "dominator" {
-            -0.52
-        } else {
-            0.
-        };
-        let mut hi = 0.85;
-        for _ in 0..24 {
-            let m = (lo + hi) * 0.5;
-            if reach(m) < travel {
-                lo = m
-            } else {
-                hi = m
-            }
-        }
-        let lever = lo;
-        let x = side * (out + (cos - 1.) * lever);
-        let z = down + sin * lever;
-        // Rotate first around X to eliminate fore/aft travel, then around
-        // Y to send the bottom edge down the pocket instead of through the skin.
-        let pitch = -forward.atan2(z);
-        let tilt = x.atan2(z.hypot(forward)) - (side * drift / reach(lever)).asin();
-        let (s, c) = pitch.sin_cos();
-        let (a, b) = tilt.sin_cos();
-        let rot = [[b, a * s, a * c], [0., c, -s], [-a, b * s, b * c]];
-        let offset = la::matvec3(&rot, [closed[0] + side * lever, closed[1], closed[2]]);
-        let mut guide = la::EYE4;
-        for i in 0..3 {
-            guide[i][..3].copy_from_slice(&rot[i]);
-            guide[i][3] = self.sill[i] - offset[i];
-        }
-        Some(guide)
+        let span = glass
+            .iter()
+            .map(|p| cos * (p[2] - self.sill[2]) - sin * (p[0] - self.sill[0]))
+            .fold(0., f64::max);
+        ([side * shift, 0., -span - 0.025], angle)
+    }
+    fn travel(&self) -> [f64; 3] {
+        [0., 0., -self.height - 0.025]
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
-    fn both_front_panes_clear_the_sill_and_stay_in_the_door() {
-        // Replay the native open poses on a shallow coupe and a taller sedan.
+    fn both_sides_clear_the_sill_and_stay_inside_the_skin() {
         for side in [-1., 1.] {
-            for (donor, height, inset, closed, delta, angle) in [
-                (
-                    "banshee",
-                    0.313,
-                    0.255,
-                    [-side * 0.114, -0.969, 0.526],
-                    [side * 0.127, 0.288, -0.315],
-                    side * 0.037_f64,
-                ),
-                (
-                    "dominator",
-                    0.144,
-                    0.09,
-                    [-side * 0.136, -0.692, 0.370],
-                    [side * 0.120, 0.102, -0.330],
-                    side * 0.305_f64,
-                ),
-                (
-                    "dominator",
-                    0.306,
-                    0.131,
-                    [-side * 0.136, -0.692, 0.370],
-                    [side * 0.120, 0.102, -0.330],
-                    side * 0.305_f64,
-                ),
-                (
-                    "dominator",
-                    0.404,
-                    0.174,
-                    [-side * 0.136, -0.692, 0.370],
-                    [side * 0.120, 0.102, -0.330],
-                    side * 0.305_f64,
-                ),
-            ] {
-                let bottom = [side * 0.8, 0., 0.6];
-                let glass = [
-                    bottom,
-                    [side * (0.8 - inset), -0.4, 0.6 + height],
-                    [side * (0.8 - inset), 0.4, 0.6 + height],
-                ];
-                let pane = Pane::measure(&glass, &[[side * 0.88, 0., 0.4]], side).unwrap();
-                let frame = pane.guide(donor, closed).unwrap();
-                let rot = la::rot3(&frame);
-                let offset = la::matvec3(&rot, closed);
-                let pivot = [0, 1, 2].map(|i| frame[i][3] + offset[i]);
-                let (s, c) = angle.sin_cos();
-                for p in glass {
-                    let [x, y, z] =
-                        la::matvec3(&la::transpose3(&rot), [0, 1, 2].map(|i| p[i] - pivot[i]));
-                    let moved = la::matvec3(
-                        &rot,
-                        [
-                            c * x + s * z + delta[0],
-                            y + delta[1],
-                            -s * x + c * z + delta[2],
-                        ],
-                    );
-                    let open = [0, 1, 2].map(|i| pivot[i] + moved[i]);
-                    assert!(open[2] < bottom[2], "{donor} {open:?}");
-                    if p == bottom {
-                        assert!((open[1] - bottom[1]).abs() < 0.001);
-                        assert!((0.0..0.08).contains(&(side * (open[0] - bottom[0]))));
-                    }
-                }
+            for height in [0.14, 0.3068, 0.54] {
+                let pane = Pane {
+                    sill: [side * 0.6576, -0.31295, 0.1515],
+                    height,
+                    room: 0.153,
+                };
+                let ([x, y, z], angle) = pane.fit(&[
+                    pane.sill,
+                    [side * (0.6576 - height * 0.45), 0., 0.1515 + height],
+                ]);
+                assert_eq!(y, 0.);
+                assert!(z + height < -0.024);
+                assert!(side * x > 0. && x.abs() < pane.room);
+                assert_eq!(angle == 0., height < 0.2);
             }
         }
     }
-
     #[test]
-    fn glass_clears_the_narrow_door_lip_halfway_down() {
-        // Ruiner 2 has 153 mm of room lower in the door, but its skin at
-        // the crossing is only 17 mm outside the sill. Both end poses
-        // can pass even with the middle of the clip outside the paint.
-        let pane = Pane {
-            sill: [-0.6576, -0.31295, 0.1515],
-            height: 0.3068,
-            room: 0.153,
-        };
-        let closed = [0.135509, -0.691699, 0.369753];
-        let frame = pane.guide("dominator", closed).unwrap();
-        let rot = la::rot3(&frame);
-        let offset = la::matvec3(&rot, closed);
-        let pivot = [0, 1, 2].map(|i| frame[i][3] + offset[i]);
-        let point = [-0.6076, -0.2542, 0.3032];
-        let [x, y, z] = la::matvec3(
-            &la::transpose3(&rot),
-            [0, 1, 2].map(|i| point[i] - pivot[i]),
-        );
-        // Sampled mid-stroke displacement and rotation in mover coordinates.
-        let (s, c) = (-0.133_f64).sin_cos();
-        let moved = la::matvec3(
-            &rot,
-            [
-                c * x + s * z - 0.075917,
-                y + 0.03132,
-                -s * x + c * z - 0.14749,
-            ],
-        );
-        assert!(pivot[2] + moved[2] < pane.sill[2]);
-        assert!(pivot[0] + moved[0] > -0.675);
+    fn skip_implausible_glass() {
+        assert!(Pane::measure(&[], &[], 1.).is_none());
+        assert!(Pane::measure(&[[0.7, 0., 0.], [0.6, 0.5, 1.2]], &[], 1.).is_none());
     }
 
     #[test]
-    fn skip_unmeasured_clips_and_implausible_glass() {
-        let glass = [[-0.8, -0.4, 0.5], [-0.6, 0.4, 0.9]];
-        let pane = Pane::measure(&glass, &[], -1.).unwrap();
-        assert!(pane.guide("unknown", [0.; 3]).is_none());
-        assert!(Pane::measure(&glass, &[], 1.).is_none());
-        assert!(Pane::measure(&glass[..1], &[], -1.).is_none());
-        assert!(Pane::measure(&[glass[0], [f64::NAN; 3]], &[], -1.).is_none());
+    fn vent_track_follows_the_divider_but_limits_outward_travel() {
+        for side in [-1., 1.] {
+            let pane = Pane {
+                sill: [side * 0.7, 0., 0.3],
+                height: 0.3,
+                room: 0.1,
+            };
+            let [x, y, z] =
+                pane.along_divider(&[[side * 0.7, 0.07, 0.3], [side * 0.57, -0.03, 0.6]]);
+            assert!((x * side - 0.07).abs() < 1e-6);
+            assert!((y / -z - 1. / 3.).abs() < 1e-6);
+        }
     }
 }

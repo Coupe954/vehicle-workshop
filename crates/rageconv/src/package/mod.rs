@@ -17,6 +17,7 @@ mod lights;
 mod roof;
 mod vehicle;
 mod wheels;
+mod windows;
 fn text<'a>(n: roxmltree::Node<'a, '_>, tag: &str) -> &'a str {
     n.children()
         .find(|c| c.has_tag_name(tag))

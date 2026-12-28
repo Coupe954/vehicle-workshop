@@ -212,6 +212,9 @@ const MASTER: &str = "stream/rvr_generated/lights_and_vehicleinfo.zmt";
 const REPORT: &str = "stream/rvr_generated/rvr-generated.txt";
 const VEHICLE_LAYOUTS: &str = "stream/rvr_generated/vw_layout_tj80oia.zmt";
 const VEHICLE_ENTRIES: &str = "stream/rvr_generated/vw_entry_w3imx9a.zmt";
+const WINDOW_AUDIO: &str = "audio/config/game_common.dat581.rel";
+const WINDOW_SETS: &str = "platform/anim/rig_sets/rig_sets.zmt";
+const WINDOW_RIGS: &str = "stream/rvr_generated/addon/vw_window@custom.zrd";
 const HANDLING: &str = "platform/data/vehiclehandling.zmt";
 fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
     for d in ["stream", "stream/vehicles", "stream/rvr_generated"] {
@@ -220,8 +223,17 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
     }
     copy_file(&src.join(REPORT), &tmp.join(REPORT))?;
     let info = json(&tmp.join(REPORT))?;
-    if info.get("native_engine_files").is_some() {
-        return Err(invalid("Experimental native engine packages must be rebuilt from their original archives."));
+    if let Some(files) = info.get("native_engine_files") {
+        let key = "game_common.dat581.rel";
+        if !files.as_object().is_some_and(|m| m.len()==1 && m.contains_key(key)) {
+            return Err(invalid("Experimental native engine packages must be rebuilt from their original archives."));
+        }
+        for dir in ["audio", "audio/config"] {
+            plain(&src.join(dir))?;
+            fs::create_dir(tmp.join(dir))?;
+        }
+        copy_file(&src.join(WINDOW_AUDIO), &tmp.join(WINDOW_AUDIO))?;
+        check(&tmp.join(WINDOW_AUDIO), &files[key])?;
     }
     let names = info["addons"]
         .as_array()
@@ -239,6 +251,18 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
         }
     } else if info.get("transport_sha256").is_some() {
         return Err(invalid("Rebuild the aircraft in Workshop before migrating its legacy layout."));
+    }
+    if let Some(windows) = info.get("windows") {
+        for dir in ["platform", "platform/anim", "platform/anim/rig_sets"] {
+            plain(&src.join(dir))?;
+        }
+        fs::create_dir_all(tmp.join("platform/anim/rig_sets"))?;
+        plain(&src.join("stream/rvr_generated/addon"))?;
+        fs::create_dir(tmp.join("stream/rvr_generated/addon"))?;
+        for (file, key) in [(WINDOW_SETS, "sets"), (WINDOW_RIGS, "rigs")] {
+            copy_file(&src.join(file), &tmp.join(file))?;
+            check(&tmp.join(file), &windows[key])?;
+        }
     }
     if info.get("vtol").is_some() {
         plain(&src.join("platform"))?;
@@ -490,6 +514,23 @@ fn publish(src: &Path, root: &Path) -> io::Result<usize> {
         // subsequent stream or handling publication fails.
         fs::write(tmp.join(vehicle_labels::SCRIPT), text)?;
         paths.push((tmp.join(vehicle_labels::SCRIPT), dest));
+    }
+    if tmp.join(WINDOW_AUDIO).is_file() {
+        mkdir(&mods.join("audio"))?;
+        mkdir(&mods.join("audio/config"))?;
+        if mods.join(WINDOW_AUDIO).try_exists()? {
+            return Err(invalid("Existing vehicle audio configuration found."));
+        }
+        paths.push((tmp.join(WINDOW_AUDIO), mods.join(WINDOW_AUDIO)));
+    }
+    if tmp.join(WINDOW_SETS).is_file() {
+        for dir in ["platform", "platform/anim", "platform/anim/rig_sets"] {
+            mkdir(&mods.join(dir))?;
+        }
+        if mods.join(WINDOW_SETS).try_exists()? {
+            return Err(invalid("Existing rig set file found."));
+        }
+        paths.push((tmp.join(WINDOW_SETS), mods.join(WINDOW_SETS)));
     }
     if tmp.join(HANDLING).is_file() {
         mkdir(&mods.join("platform"))?;

@@ -115,7 +115,7 @@ impl Source {
                 if name.eq_ignore_ascii_case(&parent.name) {
                     break;
                 }
-                if !(name.ends_with("_mover") || name == "vw_guide_lf" || name == "vw_guide_rf") || *next >= ancestor {
+                if !name.ends_with("_mover") || *next >= ancestor {
                     return Err(format!("Changed parent for {}", src.name).into());
                 }
                 ancestor = *next;

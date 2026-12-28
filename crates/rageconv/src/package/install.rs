@@ -181,6 +181,7 @@ fn snapshot(
             }
         }
     }
+    windows::verify(root.parent().and_then(Path::parent).ok_or("Invalid mod directory")?, &info)?;
     Ok((names, info))
 }
 fn generate(
@@ -198,6 +199,7 @@ fn generate(
     let mut private_families = Vec::new();
     let mut aircraft = false;
     let mut rhd = std::collections::BTreeSet::new();
+    let mut tracks = BTreeMap::new();
     let mut popup_models = Vec::new();
     let mut clean_models = Vec::new();
     let mut report =
@@ -226,6 +228,10 @@ fn generate(
         // Only rebuilt packages opt into rekeying their configuration and
         // profile records. Aircraft use the handling catalog without a private AI file.
         let ini = fs::read_to_string(p.join("rvr-package.ini"))?;
+        if let Some(value) = ini.lines().take_while(|line| *line != "[files]")
+            .find_map(|line| line.strip_prefix("window_tracks = ")) {
+            tracks.insert(n.clone(), serde_json::from_str(value)?);
+        }
         let option = |key: &str, value: &str| {
             ini.lines()
                 .filter_map(|l| l.split_once('='))
@@ -368,6 +374,7 @@ fn generate(
     }
     // Each flush relocates growing tables and leaves their old space in
     // the image. Serialize once, after every vehicle has updated the blocks.
+    windows::generate(vi, stage, &mut d, tracks, &mut report)?;
     native_audio::generate(vi, stage, &mut d, models, dirs, &mut report)?;
     d.flush();
     if !models.is_empty() {
@@ -538,6 +545,7 @@ fn stamp_with(
     if native_audio::enabled() && files.iter().any(|p| p.extension().is_some_and(|s| s == "awc")) {
         hash.update(b"native-engine-v2");
     }
+    hash.update(b"native-windows-2");
     hash.update(workshop_version()?.to_string().as_bytes());
     hash.update([0]);
     for p in files {
@@ -1072,6 +1080,7 @@ pub fn change(
             moves.push((next, path));
         }
     }
+    windows::stage(mods, stage, &before.1, &mut moves)?;
     native_audio::stage(mods, stage, &before.1, &mut moves)?;
     stage_labels(mods, stage, &before.1, &mut moves)?;
     stage_controllers(mods, stage, &before.1, &mut moves)?;
