@@ -166,6 +166,7 @@ pub(super) const PLANE: u32 = 1;
 
 #[derive(Default)]
 pub(super) struct Fit {
+    steering: Option<rageconv::convert::driver::Steering>,
     plane: bool,
     source_layout: String,
     enclosed: bool,
@@ -424,6 +425,11 @@ pub(super) fn select(
         None
     };
     let front = if layouts[&template].group.starts_with("cars_") { front()? } else { Default::default() };
+    let steering = if kind == 0 && !tank {
+        rageconv::convert::driver::Steering::measure(&input.fragment.drawable)
+    } else {
+        None
+    };
     // Some two-door cars with removable roof panels set HAS_NO_ROOF.
     // Keep their roof flags, but require an entirely unused animation slot.
     let open = flags("FLAG_HAS_NO_ROOF") && !flags("FLAG_EXTRAS_CONVERTIBLE")
@@ -440,7 +446,7 @@ pub(super) fn select(
             mods::paired_pods(source, base, &input.fragment.drawable, [l, r])
         }).or_else(|| rageconv::convert::model_customizations::popup_pods(base, &input.fragment.drawable))
     } else { None };
-    Ok((template, id, Fit { windows: windows(), plane: kind == PLANE, source_layout, enclosed, roof, cabin, front, pods, hinge, spare_roof: available }))
+    Ok((template, id, Fit { windows: windows(), plane: kind == PLANE, source_layout, enclosed, roof, cabin, front, steering, pods, hinge, spare_roof: available }))
 }
 /// The file with the car's own identity.
 ///
@@ -496,7 +502,7 @@ pub fn build(
     }
     args.extend(["--name", name, "--levels", "--textures", "embedded", "-o"].map(String::from));
     args.push(tmp.display().to_string());
-    let (t, id, Fit { plane, source_layout, enclosed, roof, cabin, front, pods, hinge, spare_roof, mut windows }) = select(vi, source, base, layouts)?;
+    let (t, id, Fit { plane, source_layout, enclosed, roof, cabin, front, steering, pods, hinge, spare_roof, mut windows }) = select(vi, source, base, layouts)?;
     let t = resolve_donor(vi, layouts, t, settings.donor.as_deref())?;
     let tune = &settings.values;
     let d = &layouts[&t];
@@ -544,6 +550,7 @@ pub fn build(
     options.plate = plate.map(|p| p.texture(name)).transpose()?;
     options.paint = paint;
     options.recover_physics = car;
+    options.driver_seat = steering.and_then(|s| s.fit(&t));
     if transport::supported(&t) {
         options.aircraft_entries = rageconv::convert::entry::aircraft_entries(source,base)
             .filter(|p| p.pilot_right || p.swap_panels);

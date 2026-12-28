@@ -1,5 +1,6 @@
 //! Port of rageconv/convert/.
 pub mod chunks;
+pub mod driver;
 pub mod entry;
 pub mod extras;
 pub mod geometry;

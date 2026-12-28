@@ -393,6 +393,7 @@ pub fn py_str(v: &Value) -> String {
 /// Parsed `convert` arguments (rageconv/cli.py `convert` subcommand).
 #[derive(Clone, Debug, Default)]
 pub struct ConvertArgs {
+    pub driver_seat: Option<super::driver::Seat>,
     pub popup_door: Option<f32>,
     pub popup_pods: Option<super::popup::Pods>,
     pub paint: crate::paint_choice::PaintChoice,
@@ -600,6 +601,7 @@ pub struct ConversionResult {
 /// Options of `convert` (Python keyword arguments).
 #[derive(Clone, Debug)]
 pub struct ConvertOptions {
+    pub driver_seat: Option<super::driver::Seat>,
     pub popup_door: Option<f32>,
     pub popup_pods: Option<super::popup::Pods>,
     pub paint: crate::paint_choice::PaintChoice,
@@ -643,6 +645,7 @@ pub struct ConvertOptions {
 impl Default for ConvertOptions {
     fn default() -> Self {
         ConvertOptions {
+            driver_seat: None,
             paint: Default::default(),
             group_draw_buckets: false,
             recover_physics: false,
@@ -741,6 +744,9 @@ fn prepare_body(mut g5: crate::gta5::Gta5Fragment, yft: &str, o: &ConvertOptions
         report.add("approximation", "geometry", format!("Raised {raised} glass triangles off the panel they lie on"));
     }
     if o.derived_bones == "native" {
+        if let Some(seat) = o.driver_seat {
+            seat.apply(&mut g5.fragment.drawable, report);
+        }
         let glowing = crate::convert::glowing::lamps_from_glowing_materials(&mut g5.fragment)?;
         if glowing > 0 {
             report.add(
@@ -1796,6 +1802,7 @@ pub fn convert_command(a: &ConvertArgs) -> Result<i32, String> {
 
 pub fn convert_with_movers(a: &ConvertArgs, window_movers: Vec<crate::gta6::window_collision::WindowMover>) -> Result<i32, String> {
     let base = ConvertOptions {
+        driver_seat: a.driver_seat,
         popup_door: a.popup_door,
         popup_pods: a.popup_pods.clone(),
         group_draw_buckets: a.group_draw_buckets,

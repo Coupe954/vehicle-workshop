@@ -1,3 +1,6 @@
+#[path = "../../../../shared/time_machine.rs"]
+mod time_machine;
+mod arrivals;
 mod document;
 mod donors;
 mod handling;
@@ -91,6 +94,11 @@ fn register(
     doc.registry(d, name, &fs::read(vi.join(&d.registry))?, lamps)
 }
 pub fn run(args: &[String]) -> Result<()> {
+    if let [action, root, archive] = args {
+        if action == "arrivals" {
+            return arrivals::sync(Path::new(root), Path::new(archive));
+        }
+    }
     if let [action, path, rest @ ..] = args {
         if action == "audio" && rest.len() <= 1 {
             return native_audio::preview(Path::new(path), rest.first().map(String::as_str));

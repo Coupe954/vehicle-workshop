@@ -429,7 +429,7 @@ fn stage_donor_wheels(
     Ok(())
 }
 
-fn publish(moves: &[(PathBuf, PathBuf)]) -> Result<()> {
+pub(super) fn publish(moves: &[(PathBuf, PathBuf)]) -> Result<()> {
     for (i, (from, to)) in moves.iter().enumerate() {
         let op = || -> Result<()> {
             if to.try_exists()? {
@@ -538,6 +538,27 @@ fn stamp_with(
         ) {
             plain(&p)?;
             files.push(p)
+        }
+    }
+    if src.file_name().is_some_and(|s| s.eq_ignore_ascii_case("dmc12")) {
+        let kit = src.join("bttf-kit");
+        let pack = src.join(time_machine::PACK);
+        if kit.try_exists()? || pack.try_exists()? {
+            plain(&kit)?;
+            if pack.try_exists()? {
+                plain(&pack)?;
+                files.push(pack);
+                for part in time_machine::PARTS {
+                    plain(&kit.join(part))?;
+                }
+            }
+            for part in fs::read_dir(&kit)? {
+                let path = part?.path();
+                if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("yft")) {
+                    plain(&path)?;
+                    files.push(path);
+                }
+            }
         }
     }
     files.sort();
@@ -762,6 +783,9 @@ fn prepare(
     }
     let temp = tempfile::tempdir_in(cache)?;
     let folder = vehicle::build(vi, src, name, temp.path(), layouts, tune, active, selected_mods, active_wheels, colours)?;
+    if name == time_machine::MODEL && src.join(time_machine::PACK).try_exists()? {
+        fs::write(folder.join(time_machine::PACK), time_machine::read_pack(&src.join(time_machine::PACK))?)?;
+    }
     native_audio::prepare(src, &folder)?;
     if *id != Identifier::default() {
         fs::write(folder.join(identifier::PACKAGE), serde_json::to_vec(id)?)?;
@@ -1083,6 +1107,9 @@ pub fn change(
     windows::stage(mods, stage, &before.1, &mut moves)?;
     native_audio::stage(mods, stage, &before.1, &mut moves)?;
     stage_labels(mods, stage, &before.1, &mut moves)?;
+    if name == time_machine::MODEL {
+        time_machine::stage(mods, stage, dirs.get(name).map(PathBuf::as_path), &mut moves)?;
+    }
     stage_controllers(mods, stage, &before.1, &mut moves)?;
     for file in [MASTER, REPORT] {
         if !before.1.is_null() {

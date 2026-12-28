@@ -7,6 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 use tauri::Manager;
+#[path = "../../../shared/time_machine.rs"]
+mod time_machine;
 mod archive;
 mod stock;
 mod references;
@@ -468,9 +470,9 @@ async fn change_package(
     };
     tauri::async_runtime::spawn_blocking(move || {
         // Preparing or deleting an uninstalled import leaves the live game files alone.
-        if matches!(action.as_str(), "install" | "rebuild" | "uninstall")
-            || (action == "delete" && root.join(&name).try_exists().map_err(err)?)
-        {
+        let changes_fleet = matches!(action.as_str(), "install" | "rebuild" | "uninstall")
+            || (action == "delete" && root.join(&name).try_exists().map_err(err)?);
+        if changes_fleet {
             launcher::ensure_game_closed().map_err(err)?;
         }
         if matches!(action.as_str(), "install" | "delete") && setup::target(&dir).as_ref() == Some(&root) {
@@ -565,7 +567,10 @@ async fn change_package(
             return Err(msg.into());
         }
         Ok(if matches!(action.as_str(), "install" | "rebuild") {
-            setup::flight_plugin(&dir, &root, Some(&name))
+            let _ = progress.send("Preparing Workshop menu and arrival effects".to_owned());
+            setup::vehicle_plugins(&dir, &root, Some(&name))
+        } else if changes_fleet && setup::target(&dir).as_ref() == Some(&root) {
+            converter::arrivals(&dir, &root).err()
         } else {
             None
         })
@@ -594,7 +599,7 @@ async fn install_collection(app: tauri::AppHandle, root: PathBuf) -> Result<Opti
     tauri::async_runtime::spawn_blocking(move || {
         if setup::target(&data(&app)?).as_ref() != Some(&root) { return Err("Launcher target changed.".into()); }
         let count = launcher::install_selected(source.path(), &root).map_err(err)?;
-        Ok(Some((count, setup::flight_plugin(&data(&app)?, &root, None))))
+        Ok(Some((count, setup::vehicle_plugins(&data(&app)?, &root, None))))
     }).await.map_err(err)?
 }
 
@@ -617,7 +622,7 @@ async fn choose(app: tauri::AppHandle, folder: bool) -> Result<Option<PathBuf>> 
         Ok(None)
     } else {
         Ok(dialog
-            .add_filter("Vehicle archive", &["zip", "7z", "rar"])
+            .add_filter("Vehicle archive", &["zip", "oiv", "7z", "rar"])
             .pick_file()
             .await
             .map(|f| f.path().into()))
@@ -627,8 +632,8 @@ async fn choose(app: tauri::AppHandle, folder: bool) -> Result<Option<PathBuf>> 
 #[tauri::command]
 async fn choose_import_files() -> Result<Option<Vec<PathBuf>>> {
     Ok(rfd::AsyncFileDialog::new()
-        .add_filter("Vehicle files", &["zip", "7z", "rar", "rpf", "yft", "ytd", "ycd", "meta"])
-        .add_filter("Vehicle archive", &["zip", "7z", "rar"])
+        .add_filter("Vehicle files", &["zip", "oiv", "7z", "rar", "rpf", "yft", "ytd", "ycd", "meta"])
+        .add_filter("Vehicle archive", &["zip", "oiv", "7z", "rar"])
         .add_filter("Loose vehicle files", &["rpf", "yft", "ytd", "ycd", "meta"])
         .pick_files()
         .await

@@ -53,6 +53,8 @@ Workshop checks prepared files when you install a vehicle. If the saved conversi
 
 On **Import vehicle**, drop a trusted ZIP, 7z or RAR archive onto the window or choose **Browse files**. Look for matching files like `demo.yft` and `demo.ytd`. If the archive contains several vehicles, select the ones you want and click **Import**.
 
+For the [DeLorean time machine](tools/delorean/README.md), drop the original Back to the Future V 2.3.2 OIV or a ZIP containing it into Workshop and install `dmc12_gta5`. Enable the VISE Luau plugin before driving.
+
 If the archive contains a separate ZIP for each vehicle, drop the outer archive directly. Workshop reads one level of nested ZIPs and keeps each vehicle package's files separate. For deeper nesting, extract the individual vehicle ZIPs and open them one at a time.
 
 **Retractable roofs** work automatically when the mod includes a compatible GTA V roof animation. For loose imports, select the matching `.ycd` and `vehicles.meta` alongside the vehicle files. With the engine running, use **Convertible Top** in Vehicle Controls. A roof provided only as a tuning part has no animation to convert.
@@ -153,13 +155,19 @@ Workshop removes the donor's loose cabin, seat and door props when registering a
 
 You can spawn by name without installing the Workshop extension. Launch the game, open VISE and enter the spawn ID shown in the Workshop gallery, such as `a80_gta5` for the Supra above.
 
-### Spawn with the optional Workshop menu
+### Spawn with the Workshop menu
 
 **One-time setup** requires VISE with the VISE menu. **Settings → Runner and VISE** checks for updates when you open Settings. Close GTA VI and choose **Upgrade** to install a newer stable release. Workshop verifies the Windows runner bundle against GitHub’s SHA-256 digest and keeps your menu selection. If Workshop can’t identify your installation, use the [official VISE installer](https://github.com/letilav0/VISE/releases/latest).
 
-1. Close the game. In Vehicle Workshop, choose **Settings → Open setup → Install Workshop menu**. If you have an older copy, choose **Update Workshop menu**. Workshop only replaces an existing plugin when you choose to update it.
-2. Launch the game and open **Main > Extensions & Custom Menus > Vehicle Workshop** in VISE.
-3. Use **Left/Right** on the first row to browse previews. Press **Enter**, **Xbox A** or **PlayStation ×** to spawn the selected vehicle eight metres ahead.
+1. Close the game. Workshop installs the menu automatically with a new VISE setup or when you install or rebuild a vehicle in the selected VISE runner. For an existing fleet, choose **Settings → Open setup → Install Workshop menu** or **Update Workshop menu**. An existing different plugin requires an explicit update.
+2. In free roam, open **Pause → Vehicle Workshop**. Use **L1/R1**, **LB/RB** or **Q/E** for Vehicles, Options and Help. Choose a category with Up/Down, press Right to enter the grid and highlight a vehicle. Press **Enter**, **Xbox A** or **PlayStation ×** to resume and spawn it. Older VISE builds may prompt you to resume manually. See [pause controls](plugins/vehicle_browser/README.md#pause-menu) for camera angles and seat selection.
+
+3. Under **Options → Spawn Effect**, choose **Transporter** (default), **Lightning** or **Instant**. Workshop generates both effects from the installed game and vehicles. Existing vehicles get their own sparkle silhouettes without a new import. Keep the entire extracted ZIP together.
+
+The original trainer menu remains available in VISE.
+
+1. Open **Main > Extensions & Custom Menus > Vehicle Workshop** in VISE.
+2. Use **Left/Right** on the first row to browse previews. Press **Enter**, **Xbox A** or **PlayStation ×** to spawn the selected vehicle. Cars and bikes try dry ground eight metres ahead first, then nearby spots.
 
 Turn on **Spawn inside** before spawning to start in the driver's or pilot's seat. It defaults to off each session. Leave plenty of space for large aircraft. If Workshop can't confirm entry, check the **Spawn** line before trying again.
 
