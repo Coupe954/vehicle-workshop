@@ -1114,8 +1114,9 @@ pub fn change(
     let shared = stream.join(rims::FOLDER);
     let shared = shared.is_dir().then_some(shared.as_path());
     commit(vi, root, stage, layouts, &before, &models, &dirs, name, shared, moves)?;
-    if shared.is_some() {
-        rims::write_script_data(mods, library, &models)?;
+    // The car is installed at this point, so a problem with the rims list must not report a failure.
+    if let Err(e) = rims::write_menu(stream, library, &models) {
+        println!("workshop:The rims menu was not updated: {e}");
     }
     Ok(())
 }

@@ -121,9 +121,10 @@ export function Wheels({root,busy,run,done,drop}:Props){
         const progress=new Channel<string>()
         progress.onmessage=text=>setStatus(text==="register"?t("wheels.registering"):
           t("wheels.converted",{current:++ready,total:list.length,name:text.replace(/^wheel:/,"")}))
-        await invoke("change_wheels",{root,ids:list.map(w=>w.id),install,progress})
+        const warning=await invoke<string|null>("change_wheels",{root,ids:list.map(w=>w.id),install,progress})
         stopPicking()
-        done(t(install?"wheels.installed":"wheels.uninstalled",{count:list.length}))
+        if(warning)setMessage(warning)
+        else done(t(install?"wheels.installed":"wheels.uninstalled",{count:list.length}))
       }finally{setStatus("");await refresh()}
     },setMessage)
   }

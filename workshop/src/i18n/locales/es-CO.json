@@ -247,7 +247,7 @@
     "noMatch": "Ningún rin coincide con tu búsqueda.",
     "unreadable": "No compatible",
     "unreadableDetail": "Workshop no puede leer este rin.",
-    "inGame": "Este rin está en el juego. Lo pueden usar los autos con rines propios de Workshop.",
+    "inGame": "Este rin está en el juego. Súbete a un auto con rines propios de Workshop, abre Extensions & Custom Menus → Vehicle Workshop en VISE y elígelo en la fila Rims.",
     "notInGame": "Este rin solo está en tu biblioteca. Instálalo para usarlo en el juego.",
     "importing": "Importando rines",
     "unpacking": "Descomprimiendo los rines…",

@@ -247,7 +247,7 @@
     "noMatch": "No wheels match your search.",
     "unreadable": "Not supported",
     "unreadableDetail": "Workshop can't read this wheel.",
-    "inGame": "This wheel is in the game. Cars with their own Workshop wheels can wear it.",
+    "inGame": "This wheel is in the game. Get in a car with its own Workshop wheels, then open Extensions & Custom Menus → Vehicle Workshop in VISE and pick it in the Rims row.",
     "notInGame": "This wheel is only in your library. Install it to use it in the game.",
     "importing": "Importing wheels",
     "unpacking": "Unpacking the wheels…",

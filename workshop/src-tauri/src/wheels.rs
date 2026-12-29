@@ -1,5 +1,5 @@
 //! The Wheels page: a library of mod shop wheels. Only the installed ones are in the game.
-use super::{converter, data, err, launcher, project, references, vehicles_root, Result};
+use super::{converter, data, err, launcher, project, references, setup, vehicles_root, Result};
 use std::{
     fs,
     io::{Read, Write},
@@ -279,6 +279,7 @@ pub(super) async fn color_wheel(app: tauri::AppHandle, id: String, color: String
 }
 
 /// Installs or uninstalls wheels. The game reads them the next time it starts.
+/// Returns a message if the wheels are installed but the menu that puts them on a car is not.
 #[tauri::command]
 pub(super) async fn change_wheels(
     app: tauri::AppHandle,
@@ -286,7 +287,7 @@ pub(super) async fn change_wheels(
     ids: Vec<String>,
     install: bool,
     progress: tauri::ipc::Channel<String>,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let dir = data(&app)?;
     if ids.is_empty() || !ids.iter().all(|id| valid_id(id)) || root != vehicles_root(&dir) {
         return Err("Invalid wheel or changed VISE folder. Refresh Workshop.".into());
@@ -326,7 +327,12 @@ pub(super) async fn change_wheels(
             errors.read_to_string(&mut text).map_err(err)?;
             return Err(text.trim().to_owned());
         }
-        Ok(())
+        if !install {
+            return Ok(None);
+        }
+        Ok(setup::update_menu(&dir, &root).err().map(|e| {
+            format!("The wheels are installed. {e} Check Settings → Open setup → Workshop menu.")
+        }))
     })
     .await
     .map_err(err)?

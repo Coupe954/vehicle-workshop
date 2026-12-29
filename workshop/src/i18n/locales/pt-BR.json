@@ -247,7 +247,7 @@
     "noMatch": "Nenhuma roda corresponde à busca.",
     "unreadable": "Não compatível",
     "unreadableDetail": "O Workshop não consegue ler esta roda.",
-    "inGame": "Esta roda está no jogo. Carros com rodas próprias do Workshop podem usá-la.",
+    "inGame": "Esta roda está no jogo. Entre em um carro com rodas próprias do Workshop, abra Extensions & Custom Menus → Vehicle Workshop no VISE e escolha-a na linha Rims.",
     "notInGame": "Esta roda está só na sua biblioteca. Instale-a para usar no jogo.",
     "importing": "Importando rodas",
     "unpacking": "Descompactando as rodas…",

@@ -247,7 +247,7 @@
     "noMatch": "没有符合搜索条件的轮毂。",
     "unreadable": "不支持",
     "unreadableDetail": "Workshop 无法读取此轮毂。",
-    "inGame": "此轮毂已在游戏中。使用 Workshop 自带轮毂的车辆可以装上它。",
+    "inGame": "此轮毂已在游戏中。坐进使用 Workshop 自带轮毂的车辆，在 VISE 中打开 Extensions & Custom Menus → Vehicle Workshop，然后在 Rims 一行选择它。",
     "notInGame": "此轮毂仅在您的库中。安装后才能在游戏中使用。",
     "importing": "正在导入轮毂",
     "unpacking": "正在解压轮毂…",

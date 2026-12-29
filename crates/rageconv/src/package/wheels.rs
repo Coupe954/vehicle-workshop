@@ -469,15 +469,12 @@ pub(super) fn rim_stems(name: &str) -> [String; 2] {
     let stems = stems(name);
     [stems[0].clone(), stems[REAR_RIM].clone()]
 }
-/// Adds the model record of a wheel part from its three drawings.
+/// Adds the model record of a wheel part from its three drawings. The document stays as it was if a drawing is damaged.
 fn archetype(d: &mut Doc, graph: &Graph, reg: &[u8], path: &Path, stem: &str, hashes: &Value) -> Result<usize> {
-    let arch = graph.copy(d, reg)[0];
-    let lod = loc(q(&d.blocks[arch].1, 24)).0;
-    let names = loc(q(&d.blocks[lod].1, 16)).0;
+    let ids = ["_hi", "_mid", ""].map(|suffix| format!("{stem}{suffix}"));
     let mut bounds = [f32::INFINITY; 6];
     bounds[3..].fill(f32::NEG_INFINITY);
-    for (i, suffix) in ["_hi", "_mid", ""].iter().enumerate() {
-        let id = format!("{stem}{suffix}");
+    for id in &ids {
         let file = format!("{id}.zdr");
         let bytes = fs::read(path.join("addon").join(&file))?;
         if bytes.len() < 92
@@ -490,7 +487,12 @@ fn archetype(d: &mut Doc, graph: &Graph, reg: &[u8], path: &Path, stem: &str, ha
             let v = f32::from_bits(u(&bytes, 64 + axis * 4 + if axis >= 3 { 4 } else { 0 }));
             *x = if axis < 3 { x.min(v) } else { x.max(v) }
         }
-        set(&mut d.blocks[names].1, i * 8, h(&id));
+    }
+    let arch = graph.copy(d, reg)[0];
+    let lod = loc(q(&d.blocks[arch].1, 24)).0;
+    let names = loc(q(&d.blocks[lod].1, 16)).0;
+    for (i, id) in ids.iter().enumerate() {
+        set(&mut d.blocks[names].1, i * 8, h(id));
     }
     let row = &mut d.blocks[arch].1;
     set(row, 8, h(stem));
@@ -528,9 +530,9 @@ fn part_numbers(d: &Doc, cat: &[u8]) -> HashSet<u32> {
 }
 
 /// Registers the rims that every car can wear, each for the front and for the rear slot. No car lists them, so they
-/// only show up where a script puts them on. Returns the part of every rim.
+/// only show up where the Workshop menu puts them on. Returns the part of every rim.
 pub(super) fn link_shared(d: &mut Doc, vi: &Path, path: &Path) -> Result<Value> {
-    let manifest = read_json(&path.join(rims::MANIFEST))?;
+    let manifest = rims::manifest(path);
     let layouts: BTreeMap<String, [Graph; 2]> = serde_json::from_str(include_str!("wheel-layout.json"))?;
     let reg = fs::read(vi.join("wheels/hash_a95e3468b8ac9fca.zmt"))?;
     let cat = fs::read(vi.join("wheels/_common/wheels.zmt"))?;
@@ -548,7 +550,11 @@ pub(super) fn link_shared(d: &mut Doc, vi: &Path, path: &Path) -> Result<Value> 
     for (stem, resource) in manifest["resources"].as_object().ok_or("No shared rims")? {
         let template = resource["reference"].as_str().ok_or("No wheel reference")?;
         let [a, b] = layouts.get(template).ok_or("Unrecognized wheel reference")?;
-        let arch = archetype(d, a, &reg, path, stem, &manifest["hashes"])?;
+        // The cars don't need the shared rims, so a damaged one is left out instead of stopping them all.
+        let Ok(arch) = archetype(d, a, &reg, path, stem, &manifest["hashes"]) else {
+            println!("workshop:Skipping damaged wheel {}", manifest["rims"][stem]["name"].as_str().unwrap_or(stem));
+            continue;
+        };
         refs.push(arch as u64);
         for (slot, name) in [(SLOTS[0], stem.clone()), (SLOTS[REAR_RIM], format!("{stem}_rear"))] {
             let roots = b.copy(d, &cat);
