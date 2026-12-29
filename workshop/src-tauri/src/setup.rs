@@ -265,18 +265,22 @@ pub(super) fn prepare_pool(dir: &Path, root: &Path) -> Result<()> {
 // operation has already succeeded by this point, so report setup separately.
 pub(super) fn vehicle_plugins(dir: &Path, root: &Path, vehicle: Option<&str>) -> Option<String> {
     let mut messages = vec![];
-    if let Err(e) = update_menu(dir, root) {
-        messages.push(format!("Vehicle installation succeeded. {e} Check Settings → Open setup → Workshop menu."));
+    if let Some(folder) = runner(dir).filter(|p| launcher::vehicles(p).ok().as_deref() == Some(root)) {
+        if let Err(e) = install(dir, &folder, Plugin::Browser, true) {
+            messages.push(format!("Vehicle installation succeeded. {e} Check Settings → Open setup → Workshop menu."));
+        }
     }
     messages.extend(flight_plugin(dir, root, vehicle));
     (!messages.is_empty()).then(|| messages.join("\n"))
 }
 
+// Wheels need the menu but do not change the vehicles, so the arrival effects stay as they are.
 pub(super) fn update_menu(dir: &Path, root: &Path) -> Result<()> {
-    match runner(dir).filter(|p| launcher::vehicles(p).ok().as_deref() == Some(root)) {
-        Some(folder) => install(dir, &folder, Plugin::Browser, true),
-        None => Ok(()),
-    }
+    let Some(folder) = runner(dir).filter(|p| launcher::vehicles(p).ok().as_deref() == Some(root)) else {
+        return Ok(());
+    };
+    launcher::ensure_game_closed().map_err(err)?;
+    copy_plugin(&Plugin::Browser.source()?, &folder, Plugin::Browser, true)
 }
 
 // This marker is only emitted for packages with both flight modes. The shared
